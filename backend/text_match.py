@@ -33,6 +33,12 @@ def exact_match(actual: str, expected: str) -> float:
     return float(Scorer.quasi_exact_match_score(expected, actual))
 
 
+def strict_match(actual: str, expected: str) -> float:
+    """1.0 only when the texts are identical, as DeepEval's ExactMatchMetric
+    (which ignores spaces around the text)."""
+    return 1.0 if actual.strip() == expected.strip() else 0.0
+
+
 def rouge_l(actual: str, expected: str) -> float:
     """ROUGE-L F1 over stemmed words (DeepEval's rouge_score, "rougeL")."""
     if not _words(actual) and not _words(expected):

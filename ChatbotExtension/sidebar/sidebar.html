@@ -419,6 +419,14 @@
           Context (one fact per line - used by Hallucination, Summarization)
           <textarea id="golden-context" rows="3" placeholder="Ticket #48213 exists in the system.&#10;It was created on 2025-11-10."></textarea>
         </label>
+        <label>
+          Assessment questions (optional, one yes/no question per line - used by Summarization)
+          <textarea id="golden-questions" rows="3" placeholder="Does the summary say the return window is 30 days?"></textarea>
+        </label>
+        <div class="row">
+          <button type="button" id="golden-questions-ai" class="small-button">Write questions with AI</button>
+          <span id="golden-questions-status" class="muted small">Yours are used when filled in; blank = the AI writes them.</span>
+        </div>
         <div class="form-row two-cols">
           <label>
             Categories (optional)
@@ -476,6 +484,11 @@
             <input id="conversation-role" placeholder="Internal telecom operations assistant">
           </label>
         </div>
+
+        <label>
+          Expected tools (optional, comma-separated; name@2 = in the 2nd reply)
+          <input id="conversation-tools" spellcheck="false" placeholder="search_flights, book_flight@2">
+        </label>
 
         <label>
           Additional scenario context (optional)

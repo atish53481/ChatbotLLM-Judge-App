@@ -247,7 +247,7 @@ def test_custom_multi_turn_fields_pick_the_scenarios_and_turn_context():
     ({**MULTI_ROW, "params": ["input"]}, "params"),
     ({**MULTI_ROW, "turns": "both"}, "turns"),
     ({**GEVAL_ROW, "params": ["scenario"]}, "params"),
-    ({**MULTI_ROW, "kind": "dag", "dag": DAG_ROW["dag"]}, "single-turn"),
+    ({**MULTI_ROW, "kind": "dag", "dag": DAG_ROW["dag"]}, "invalid DAG"),
 ])
 def test_custom_multi_turn_rejects_bad_rows(bad, message):
     with pytest.raises(ValueError, match=message):

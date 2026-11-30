@@ -584,6 +584,11 @@ function caseFields(metric, row, direction, threshold) {
     if (row.context && row.context.length) {
       add(contextLabel(metric, row), el("ul", {}, ...row.context.map((line) => el("li", {}, line))));
     }
+    if (row.assessment_questions && row.assessment_questions.length) {
+      const whose = { user: "yours", ai: "AI, saved with the golden", run: "written by the judge in this run" };
+      add(`Assessment questions (${whose[row.assessment_questions_source] || "judge"})`,
+        el("ul", {}, ...row.assessment_questions.map((q) => el("li", {}, q))));
+    }
     if (row.tools_called && row.tools_called.length) {
       add("Tools called", el("ul", {}, ...row.tools_called.map((t) => el("li", {},
         t.input_parameters ? `${t.name}(${JSON.stringify(t.input_parameters)})` : t.name))));

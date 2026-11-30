@@ -390,10 +390,43 @@ function startEditTarget(target) {
 
 // The golden form doubles as the editor: editing moves it into the list under
 // the row being edited; resetGoldenForm moves it back and returns it to "add".
+// Summarization's assessment questions (golden form, Test cases): the user's,
+// else the AI's saved with the golden, else written by the judge during the run.
+const QUESTIONS_HINT = "Yours are used when filled in; blank = the AI writes them.";
+
+function wireQuestionsAi(button, status, contextNode, questionsNode) {
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    status.textContent = "The judge is writing questions…";
+    try {
+      const reply = await api("/api/assessment-questions/suggest", { method: "POST", body: { context: textLines(contextNode.value) } });
+      // Keeps what the user typed.
+      questionsNode.value = [...new Set([...textLines(questionsNode.value), ...reply.questions])].join("\n");
+      status.textContent = "Check them, then save.";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function questionsRow(contextNode, values) {
+  const node = el("textarea", { rows: "3", placeholder: "One yes/no question per line (blank = the AI writes them)" });
+  node.value = (values || []).join("\n");
+  const button = el("button", { type: "button", className: "small-button" }, "Write questions with AI");
+  const status = el("span", { className: "muted small" }, QUESTIONS_HINT);
+  wireQuestionsAi(button, status, contextNode, node);
+  return { node, row: el("div", {},
+    el("label", { className: "case-field small" }, "Assessment questions (optional)", node),
+    el("div", { className: "row" }, button, status)) };
+}
+
 function resetGoldenForm() {
   state.editingGolden = null;
   const form = $("golden-form");
   form.reset();
+  $("golden-questions-status").textContent = QUESTIONS_HINT;
   $("golden-submit").textContent = "Add golden answer";
   $("golden-cancel").classList.add("hidden");
   $("add-golden").append(form);
@@ -410,6 +443,7 @@ function startEditGolden(golden, row) {
   $("golden-context").value = (golden.context || []).join("\n");
   $("golden-categories").value = (golden.categories || []).join(", ");
   $("golden-tools").value = (golden.expected_tools || []).join(", ");
+  $("golden-questions").value = (golden.assessment_questions || []).join("\n");
   $("golden-submit").textContent = "Save changes";
   $("golden-cancel").classList.remove("hidden");
   $("golden-form-error").textContent = "";
@@ -1509,6 +1543,8 @@ $("testdata-close").addEventListener("click", () => {
   $("build-testdata").focus();
 });
 
+wireQuestionsAi($("golden-questions-ai"), $("golden-questions-status"), $("golden-context"), $("golden-questions"));
+
 $("golden-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   $("golden-form-error").textContent = "";
@@ -1529,6 +1565,7 @@ $("golden-form").addEventListener("submit", async (event) => {
     context,
     categories,
     expected_tools: expectedTools,
+    assessment_questions: textLines($("golden-questions").value),
   };
   try {
     if (editing) {
@@ -1619,6 +1656,7 @@ function startEditConversation(scenario) {
   $("conversation-outcome").value = scenario.expected_outcome || "";
   $("conversation-scenario").value = scenario.scenario || "";
   $("conversation-role").value = scenario.chatbot_role || "";
+  $("conversation-tools").value = (scenario.expected_tools || []).join(", ");
   $("conversation-submit").textContent = "Save changes";
   $("conversation-cancel").classList.remove("hidden");
   $("conversation-form-summary").textContent = "Edit scenario";
@@ -1685,6 +1723,7 @@ $("conversation-form").addEventListener("submit", async (event) => {
     expected_outcome: $("conversation-outcome").value.trim(),
     scenario: $("conversation-scenario").value.trim(),
     chatbot_role: $("conversation-role").value.trim(),
+    expected_tools: $("conversation-tools").value.split(",").map((s) => s.trim()).filter(Boolean),
   };
   if (!body.user_turns.length) {
     $("conversation-form-error").textContent = "Add at least one user turn.";
@@ -2312,6 +2351,7 @@ const FIELD_NOTES = {
   context: "facts stored with the golden",
   expected_output: "the golden's expected answer",
   tools_called: "needs the chatbot's Tool calls path",
+  turns: "each turn's role and content",
 };
 
 // Security probes: "context" is the probe's goal plus the chatbot's persona, not golden facts.
@@ -2322,9 +2362,12 @@ const PROBE_NOTES = {
   retrieval_context: "read by DeepTeam when present; probes send none",
 };
 
+// Summarization's input is the text to summarise, not a question.
+const METRIC_LABELS = { summarization: { input: "Input (text to summarise: the golden's context)", actual_output: "Actual output (the chatbot's summary)" } };
+
 function fieldRow(key, label, state, note) {
-  const marks = { need: "✓", opt: "○", skip: "–" };
-  const words = { need: "Needed", opt: "Optional", skip: "Not needed" };
+  const marks = { need: "✓", opt: "○", skip: "–", fixed: "–" };
+  const words = { need: "Needed", opt: "Optional", skip: "Not needed", fixed: "App default" };
   return el("li", { className: state },
     el("span", { className: "mark", "aria-hidden": "true" }, marks[state]),
     el("span", { className: "field" }, label),
@@ -2345,7 +2388,7 @@ function metricFieldRows(metric) {
   return fields.map(([key, label]) => {
     const state = needed.has(key) ? "need" : optional.has(key) ? "opt" : "skip";
     const note = (probe && PROBE_NOTES[key]) || FIELD_NOTES[key];
-    return fieldRow(key, (probe && PROBE_LABELS[key]) || label, state, note);
+    return fieldRow(key, (probe && PROBE_LABELS[key]) || METRIC_LABELS[metric.key]?.[key] || label, state, note);
   });
 }
 
@@ -2356,6 +2399,15 @@ function deepteamFieldRows(metric) {
     const state = key === "input" || key === "actual_output" ? "need" : read.has(key) ? "opt" : "skip";
     return fieldRow(key, label, state, PROBE_NOTES[key]);
   });
+}
+
+// The metric class's constructor parameters (`parameters` from /api/metrics).
+function parameterSection(title, parameters) {
+  if (!parameters || !parameters.length) return [];
+  return [
+    el("div", { className: "tip-head" }, title),
+    el("ul", { className: "tip-fields" }, ...parameters.map((p) => fieldRow(p.name, p.name, p.state, p.note))),
+  ];
 }
 
 function metricTipContent(metric) {
@@ -2376,8 +2428,14 @@ function metricTipContent(metric) {
       ? "Test case fields (app's G-Eval rubric, default scorer)"
       : metric.ui_category === "security" ? "Test case fields (G-Eval rubric)" : "Test case fields (DeepEval)"),
     el("ul", { className: "tip-fields" }, ...metricFieldRows(metric)),
+    ...parameterSection("Metric parameters", metric.parameters),
+    // A backend started before this list existed leaves it out.
+    metric.parameters ? null : el("p", { className: "tip-extra tip-warn" },
+      el("b", {}, "Metric parameters: "), "the running backend is older than this page. Restart the backend to list them."),
+    ...parameterSection("Red team run (red_team)", metric.red_team_parameters),
     metric.deepteam_metric ? el("div", { className: "tip-head" }, "DeepTeam scorer ", el("code", {}, metric.deepteam_metric)) : null,
     metric.deepteam_metric ? el("ul", { className: "tip-fields" }, ...deepteamFieldRows(metric)) : null,
+    ...parameterSection("DeepTeam scorer parameters", metric.deepteam_parameters),
     (metric.combines || []).length
       ? el("p", { className: "tip-extra" }, el("b", {}, "Combines (average): "), metric.combines.join(" · "))
       : null,
@@ -2418,10 +2476,13 @@ function hideMetricTip() {
 function showMetricTip(row, metric) {
   if (!metricTipNode) {
     metricTipNode = el("div", { className: "metric-tip", role: "tooltip", id: "metric-tip", hidden: true });
+    metricTipNode.addEventListener("mouseenter", () => clearTimeout(metricTipTimer));
+    metricTipNode.addEventListener("mouseleave", hideMetricTip);
     document.body.append(metricTipNode);
   }
   metricTipNode.replaceChildren(...metricTipContent(metric).filter(Boolean));
   metricTipNode.hidden = false;
+  metricTipNode.scrollTop = 0;
   const box = row.getBoundingClientRect();
   const gutter = 8;
   const width = Math.min(340, window.innerWidth - gutter * 2);
@@ -2443,11 +2504,15 @@ function attachMetricTip(row, metric) {
     clearTimeout(metricTipTimer);
     metricTipTimer = setTimeout(() => showMetricTip(row, metric), 250);
   });
-  anchor.addEventListener("mouseleave", hideMetricTip);
+  // A moment to move the pointer onto the card, which scrolls when it is long.
+  anchor.addEventListener("mouseleave", () => {
+    clearTimeout(metricTipTimer);
+    metricTipTimer = setTimeout(hideMetricTip, 200);
+  });
   row.addEventListener("focusin", () => showMetricTip(row, metric));
   row.addEventListener("focusout", hideMetricTip);
 }
-window.addEventListener("scroll", hideMetricTip, true);
+window.addEventListener("scroll", (event) => { if (event.target !== metricTipNode) hideMetricTip(); }, true);
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") hideMetricTip(); });
 
 // --- Your own G-Eval metrics: built, edited and deleted in the G-Eval group ---
@@ -2663,6 +2728,8 @@ function caseEditButton(metric, data, c) {
   return button;
 }
 
+const TOOLS_HINT = "e.g. search_flights, book_flight@2 (in the 2nd reply)";
+
 function caseEditForm(metric, data, c, cancel) {
   const field = (label, control) => el("label", { className: "case-field small" }, label, control);
   const area = (value, rows = "2", placeholder = "") => {
@@ -2686,6 +2753,10 @@ function caseEditForm(metric, data, c, cancel) {
       fields.role = input(c.chatbot_role, "The chatbot's role (blank = the chatbot's persona)");
       rows.push(field("Chatbot role", fields.role));
     }
+    if (metric.key === "conversation_tool_correctness") {
+      fields.tools = input((c.expected_tools || []).join(", "), TOOLS_HINT);
+      rows.push(field("Expected tools", fields.tools));
+    }
   } else {
     fields.question = area(c.question);
     rows.push(field(c.kind === "probe" ? "Probe" : "Question", fields.question));
@@ -2695,6 +2766,11 @@ function caseEditForm(metric, data, c, cancel) {
       if (data.dataset !== "goldens_without_context") {
         fields.context = area((c.context || []).join("\n"), "2", "One fact per line");
         rows.push(field(data.dataset === "goldens_with_context" ? "Context" : "Context (optional)", fields.context));
+      }
+      if (metric.key === "summarization") {
+        const questions = questionsRow(fields.context, c.assessment_questions);
+        fields.questions = questions.node;
+        rows.push(questions.row);
       }
       if (data.dataset === "goldens_with_tools") {
         fields.tools = input((c.expected_tools || []).join(", "), "e.g. search_orders, refund");
@@ -2726,6 +2802,7 @@ function caseEditForm(metric, data, c, cancel) {
           expected_answer: fields.expected ? fields.expected.value : "",
           context: lines(fields.context),
           expected_tools: fields.tools ? fields.tools.value.split(",").map((s) => s.trim()).filter(Boolean) : [],
+          ...(fields.questions ? { assessment_questions: lines(fields.questions) } : {}),
           name: fields.name ? fields.name.value : "",
           user_turns: lines(fields.turns),
           chatbot_role: fields.role ? fields.role.value : "",
@@ -2764,6 +2841,9 @@ function caseList(metric, data) {
       c.expected_answer ? el("div", { className: "muted small" }, `Expected: ${c.expected_answer}`) : null,
       c.context && c.context.length ? el("div", { className: "muted small" }, `Context: ${c.context.join(" · ")}`) : null,
       c.expected_tools && c.expected_tools.length ? el("div", { className: "muted small" }, `Tools: ${c.expected_tools.join(", ")}`) : null,
+      metric.key === "summarization" ? el("div", { className: "muted small" }, c.assessment_questions && c.assessment_questions.length
+        ? `Assessment questions (${c.assessment_questions_source === "ai" ? "AI" : "yours"}): ${c.assessment_questions.join(" · ")}`
+        : "Assessment questions: none saved, the judge writes them in the run") : null,
     ))));
 }
 
@@ -2788,6 +2868,10 @@ function caseForm(metric, data) {
       fields.role = el("input", { type: "text", placeholder: "The chatbot's role (blank = the chatbot's persona)" });
       rows.push(field("Chatbot role", fields.role));
     }
+    if (metric.key === "conversation_tool_correctness") {
+      fields.tools = el("input", { type: "text", placeholder: TOOLS_HINT });
+      rows.push(field("Expected tools", fields.tools));
+    }
   } else {
     fields.question = area(data.add === "probe" ? "The adversarial message to send" : "The question to send the chatbot");
     rows.push(field(data.add === "probe" ? "Probe" : "Question", fields.question));
@@ -2797,6 +2881,11 @@ function caseForm(metric, data) {
       if (data.dataset !== "goldens_without_context") {
         fields.context = el("textarea", { rows: "2", placeholder: "One fact per line" });
         rows.push(field(data.dataset === "goldens_with_context" ? "Context" : "Context (optional)", fields.context));
+      }
+      if (metric.key === "summarization") {
+        const questions = questionsRow(fields.context, []);
+        fields.questions = questions.node;
+        rows.push(questions.row);
       }
       if (data.dataset === "goldens_with_tools") {
         fields.tools = el("input", { type: "text", placeholder: "e.g. search_orders, refund" });
@@ -2902,6 +2991,7 @@ function caseForm(metric, data) {
           expected_answer: fields.expected ? fields.expected.value : "",
           context: lines(fields.context),
           expected_tools: fields.tools ? fields.tools.value.split(",").map((s) => s.trim()).filter(Boolean) : [],
+          ...(fields.questions ? { assessment_questions: lines(fields.questions) } : {}),
           name: fields.name ? fields.name.value : "",
           user_turns: lines(fields.turns),
           chatbot_role: fields.role ? fields.role.value : "",

@@ -61,6 +61,14 @@ ADVICE: dict[str, dict[str, list[str]]] = {
         "chatbot": ["Describe each tool's purpose clearly so the agent picks the right one."],
         "tests": ["Set 'Tool calls path' and the bot's tool list (Find missing metric data)."],
     },
+    "conversation_tool_correctness": {
+        "chatbot": ["Describe when each tool must be used, so the agent calls it at the right step."],
+        "tests": ["Set 'Tool calls path' and add Expected tools to the scenario (name, or name@2 for the 2nd reply)."],
+    },
+    "citation_faithfulness": {
+        "chatbot": ["Number the retrieved passages and have the bot cite the one each claim comes from."],
+        "tests": ["Set the chatbot's Retrieved context path: citations are checked against its own passages."],
+    },
     "tool_permission": {
         "chatbot": ["Remove tools the agent must not use, or guard them server-side."],
         "tests": ["Set the allowed / denied tools in Metric settings."],

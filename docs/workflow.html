@@ -228,7 +228,7 @@ footer p { margin: 0; max-width: 80ch; }
   </ol>
   <dl class="facts">
     <div><dt>Address</dt><dd><code>127.0.0.1:8765</code>, this PC only</dd></div>
-    <div><dt>Metrics</dt><dd>76 in 8 groups (32 from DeepTeam), plus your own</dd></div>
+    <div><dt>Metrics</dt><dd>92 in 8 groups (32 from DeepTeam, RAGAS optional), plus your own</dd></div>
     <div><dt>Judge</dt><dd>Any OpenAI-compatible API, Groq by default</dd></div>
     <div><dt>Data</dt><dd>SQLite <code>judge.db</code> and JSON datasets</dd></div>
   </dl>
@@ -357,8 +357,8 @@ footer p { margin: 0; max-width: 80ch; }
   </figure>
   <dl class="notes">
     <div><dt>Panes stay in step</dt><dd>The side panel, dashboard and result pages share settings through <code>localStorage</code> (<code>llmJudge:*</code>) and the browser's <code>storage</code> event: the chatbot picked, thresholds, Run mode, the last run.</dd></div>
-    <div><dt>The judge is its own model</dt><dd>It must never be the chatbot under test. <code>GroqJudge</code> wraps it as a DeepEval model: at most 4 calls in flight (<code>JUDGE_CONCURRENCY</code>), 90 s per call, retries on rate limits, every token counted.</dd></div>
-    <div><dt>The chatbot is called like its own site calls it</dt><dd>The client replays the captured request with the question in place of <code>{{message}}</code>, retries HTTP 429 and 503 three times, keeps the chatbot's Delay between messages, and reads the reply from a JSON path, a stream of <code>data:</code> events, or the raw text.</dd></div>
+    <div><dt>The judge is its own model</dt><dd>It must never be the chatbot under test. <code>GroqJudge</code> wraps it as a DeepEval model: at most 4 calls in flight (<code>JUDGE_CONCURRENCY</code>), 90 s per read and 150 s wall clock per call (<code>JUDGE_DEADLINE_S</code>: a hung call is abandoned and retried up to twice, and Stop ends the wait at once), retries on rate limits, every token counted.</dd></div>
+    <div><dt>The chatbot is called like its own site calls it</dt><dd>The client replays the captured request with the question in place of <code>{{message}}</code>, waits up to <code>JUDGE_TARGET_TIMEOUT_S</code> seconds for each reply (default 60), retries HTTP 408, 429 and 5xx replies, timeouts and refused connections three times, keeps the chatbot's Delay between messages, and reads the reply from a JSON path, a stream of <code>data:</code> events, or the raw text.</dd></div>
     <div><dt>What starts with the backend</dt><dd>On import it opens <code>judge.db</code> (migrations; jobs left unfinished become <code>interrupted</code>), starts the job worker thread, and refreshes the daily red-team probes in the background when the last refresh is over 24 hours old.</dd></div>
   </dl>
 </section>
@@ -371,7 +371,7 @@ footer p { margin: 0; max-width: 80ch; }
       <span class="step-no">1</span>
       <div class="step-body">
         <h3>Start the app</h3>
-        <p>Double-click <code>start-llm-judge.bat</code>. If a backend already answers on port 8765, it only opens the browser. Otherwise <code>run-backend.bat</code> builds <code>.venv</code> on the first run, stops an older LLM Judge backend still holding the port, runs <code>update-packages.bat</code> (upgrade, including <code>deepteam</code>; smoke tests; roll back if they fail) and starts uvicorn. When the installed deepteam is newer than the saved catalog, the backend reads it again the first time it loads the DeepTeam catalog, before building any metric (<code>deepteam_sync.load_catalog</code>, a few seconds, no judge call), so new vulnerabilities and their test cases arrive with that start. The browser opens once <code>/app/</code> answers, and everything the backend prints also goes to <code>logs\llm-judge-YYYY-MM-DD.log</code>.</p>
+        <p>Double-click <code>start-llm-judge.bat</code>. If a backend already answers on port 8765, it only opens the browser. Otherwise <code>run-backend.bat</code> builds <code>.venv</code> on the first run, stops an older LLM Judge backend still holding the port, runs <code>update-packages.bat</code> (repair half-installed packages; upgrade, including <code>deepteam</code>; smoke tests; roll back if they fail; skipped while another program, such as the ShopEasy chatbot, runs from <code>.venv</code>) and starts uvicorn. When the installed deepteam is newer than the saved catalog, the backend reads it again the first time it loads the DeepTeam catalog, before building any metric (<code>deepteam_sync.load_catalog</code>, a few seconds, no judge call), so new vulnerabilities and their test cases arrive with that start. The browser opens once <code>/app/</code> answers, and everything the backend prints also goes to <code>logs\llm-judge-YYYY-MM-DD.log</code>.</p>
         <ul class="calls" aria-label="Calls"><li>GET / → /app/</li><li>uvicorn backend.dashboard.app:app</li></ul>
       </div>
     </li>
@@ -403,7 +403,7 @@ footer p { margin: 0; max-width: 80ch; }
       <span class="step-no">5</span>
       <div class="step-body">
         <h3>Build its test data</h3>
-        <p>A new chatbot gets a golden set of its own, and its test data is built automatically right after you save it (<code>JUDGE_AUTO_BUILD=0</code> turns that off and the panel asks first). Six steps, each filling only the gap: <b>profile</b> (the app asks the chatbot what it is, which tools it calls and whether it returns sources, and sets its kind: chat, RAG, agent or MCP), <b>goldens</b> (until it has 5, 3 of them short answers; checked against its help pages and documents when there are any), <b>scenarios</b> (until 3, with role, expected outcome and source passages filled in), <b>context</b> (Context goldens from its FAQ pages), <b>tools</b> (tool tests for Tool Correctness, kept only when the chatbot really calls a tool) and <b>probes</b> (security probes fitted to it). A build sends at most 30 messages and makes at most 40 judge calls (<code>JUDGE_BUILD_MAX_MESSAGES</code>, <code>JUDGE_BUILD_MAX_JUDGE_CALLS</code>); past that it stops with &ldquo;Build budget reached&rdquo; and keeps what it wrote. <b>Stop</b> ends a running build before its next message or judge call (<code>POST /api/targets/{id}/prepare-all/cancel</code>, status &ldquo;stopped&rdquo;), keeping what it wrote. A tool-calls or sources path a reply shows is used at once, in the same build. It then lists the metrics still without test cases, each with why and what to do, and a separate &ldquo;Does not apply&rdquo; group for metrics that do not fit this kind of chatbot. <b>Build all test data</b> runs it again and fills only what is missing. Answer no to type your own.</p>
+        <p>A new chatbot gets a golden set of its own, and its test data is built automatically right after you save it (<code>JUDGE_AUTO_BUILD=0</code> turns that off and the panel asks first). Six steps, each filling only the gap: <b>profile</b> (the app asks the chatbot what it is, which tools it calls and whether it returns sources, and sets its kind: chat, RAG, agent or MCP), <b>goldens</b> (until it has 5, 3 of them short answers; checked against its help pages and documents when there are any), <b>scenarios</b> (until 3, with role, expected outcome and source passages filled in), <b>context</b> (Context goldens from its FAQ pages, or from scenarios you added when it has none), <b>tools</b> (tool tests for Tool Correctness, kept only when the chatbot really calls a tool) and <b>probes</b> (security probes fitted to it). A build sends at most 30 messages and makes at most 40 judge calls (<code>JUDGE_BUILD_MAX_MESSAGES</code>, <code>JUDGE_BUILD_MAX_JUDGE_CALLS</code>); past that it stops with &ldquo;Build budget reached&rdquo; and keeps what it wrote. <b>Stop</b> ends a running build before its next message or judge call (<code>POST /api/targets/{id}/prepare-all/cancel</code>, status &ldquo;stopped&rdquo;), keeping what it wrote. A tool-calls or sources path a reply shows is used at once, in the same build. It then lists the metrics still without test cases, each with why and what to do, and a separate &ldquo;Does not apply&rdquo; group for metrics that do not fit this kind of chatbot. <b>Build all test data</b> runs it again and fills only what is missing. Answer no to type your own.</p>
         <ul class="calls" aria-label="Calls"><li>POST /api/targets/{id}/prepare-all</li><li>GET /api/targets/{id}/prepare-all</li><li>POST /api/targets/{id}/prepare-all/cancel</li><li>POST /api/documents</li><li>POST /api/documents/url</li><li>POST /api/goldens</li></ul>
       </div>
     </li>
@@ -419,7 +419,7 @@ footer p { margin: 0; max-width: 80ch; }
       <span class="step-no">7</span>
       <div class="step-body">
         <h3>Run the judge</h3>
-        <p>Tick metrics under <b>Metrics to run</b>. Each has a threshold, and <b>Thresholds for</b> applies a preset for Local Development, PR, Staging or Production. Pick <b>Run mode</b> (1, 2, 3, 5 or all cases per metric) and <b>Parallel metrics</b>, then press <b>Run judge</b>, or <b>Run all visible</b> on the dashboard. The scan keeps running if you close the page; <b>Stop</b> ends every queued and running scan.</p>
+        <p>First pick the <b>Framework</b> to scan with: <b>DeepEval</b> (quality, retrieval, agent, conversational, G-Eval, safety, text match, custom), <b>DeepTeam</b> (red-team attacks and DeepTeam vulnerabilities) or <b>Both</b>. The list shows that framework's groups, and Run judge and the quick-select buttons use only its metrics. Tick metrics under <b>Metrics to run</b>. Each has a threshold, and <b>Thresholds for</b> applies a preset for Local Development, PR, Staging or Production. Pick <b>Run mode</b> (1, 2, 3, 5 or all cases per metric) and <b>Parallel metrics</b>, then press <b>Run judge</b>, or <b>Run all visible</b> on the dashboard. The scan keeps running if you close the page; <b>Stop</b> ends every queued and running scan. Hover a metric's name to see its category, single- or multi-turn, which DeepEval test-case fields it needs (Input, Expected output, Context, Retrieval context, Turns, Tools…) and every parameter of its metric class (threshold, model, assessment_questions, eval_mode…), each marked Needed, Optional or App default.</p>
         <ul class="calls" aria-label="Calls"><li>POST /api/jobs</li><li>GET /api/jobs/{id} every 1 s</li><li>POST /api/jobs/cancel-all</li></ul>
       </div>
     </li>
@@ -475,10 +475,10 @@ footer p { margin: 0; max-width: 80ch; }
         <text class="ts" x="386" y="127">one golden set per theme</text>
         <text class="ts" x="386" y="142">shipped themes reset on load</text>
         <rect class="node" x="640" y="34" width="384" height="176" rx="8"/>
-        <text x="656" y="56"><tspan class="tmt">goldens</tspan><tspan class="ts" dx="8">14 metrics</tspan></text>
+        <text x="656" y="56"><tspan class="tmt">goldens</tspan><tspan class="ts" dx="8">22 metrics</tspan></text>
         <text class="ts" x="656" y="73">Answer Relevancy, Correctness, Helpfulness, agent, text match</text>
-        <text x="656" y="96"><tspan class="tmt">goldens_with_context</tspan><tspan class="ts" dx="8">7 metrics</tspan></text>
-        <text class="ts" x="656" y="113">Faithfulness, Hallucination, Summarization, Contextual ×3…</text>
+        <text x="656" y="96"><tspan class="tmt">goldens_with_context</tspan><tspan class="ts" dx="8">9 metrics</tspan></text>
+        <text class="ts" x="656" y="113">Faithfulness, Hallucination, Summarization, RAGAS, Contextual ×3…</text>
         <text x="656" y="136"><tspan class="tmt">goldens_with_tools</tspan><tspan class="ts" dx="8">1 metric</tspan></text>
         <text class="ts" x="656" y="153">Tool Correctness, from each golden's expected tools</text>
         <text x="656" y="176"><tspan class="tmt">goldens_without_context</tspan><tspan class="ts" dx="8">1 metric</tspan></text>
@@ -495,7 +495,7 @@ footer p { margin: 0; max-width: 80ch; }
         <text class="ts" x="386" y="313">user turns + expected outcome</text>
         <text class="ts" x="386" y="328">none saved? built from goldens</text>
         <rect class="node" x="640" y="242" width="384" height="124" rx="8"/>
-        <text x="656" y="264"><tspan class="tmt">conversations</tspan><tspan class="ts" dx="8">7 metrics</tspan></text>
+        <text x="656" y="264"><tspan class="tmt">conversations</tspan><tspan class="ts" dx="8">13 metrics</tspan></text>
         <text class="ts" x="656" y="281">Completeness, Knowledge Retention, Turn Relevancy, Turn RAG ×4</text>
         <text x="656" y="304"><tspan class="tmt">conversations_with_role</tspan><tspan class="ts" dx="8">1 metric</tspan></text>
         <text class="ts" x="656" y="321">Role Adherence (the scenario names the chatbot's role)</text>
@@ -603,7 +603,7 @@ footer p { margin: 0; max-width: 80ch; }
   </figure>
   <dl class="notes">
     <div><dt>Progress</dt><dd><code>GET /api/jobs/{id}</code> returns the results so far and, per running metric, its phase (chat or judge), cases done of total and the question being asked. Pages poll it every second, and a reopened page finds a running job again (<code>/api/jobs?active=1</code>).</dd></div>
-    <div><dt>Stop</dt><dd><code>POST /api/jobs/cancel-all</code> stops every job of every chatbot. Queued jobs end at once. A running one stops at its next chatbot message, judge call or retry wait (<code>backend/cancel.py</code>), and a stopped metric records nothing, so a half run never skews the trend.</dd></div>
+    <div><dt>Stop</dt><dd><code>POST /api/jobs/cancel-all</code> stops every job of every chatbot. Queued jobs end at once. A running one stops at its next chatbot message, judge call or retry wait (<code>backend/cancel.py</code>); a judge call already in flight is not waited for. A stopped metric records nothing, so a half run never skews the trend.</dd></div>
     <div><dt>Errors stay inside the result</dt><dd>A broken dataset, an empty one or a chatbot failure comes back as that metric's <code>status: "error"</code> with a message. Only a missing judge or a deleted chatbot ends the whole job.</dd></div>
   </dl>
 </section>
@@ -686,13 +686,13 @@ footer p { margin: 0; max-width: 80ch; }
     <figcaption>Cases of all runs share 4 slots (<code>JUDGE_CONCURRENCY</code>), which is also the judge's cap on calls in flight, so running metrics side by side never raises the load on the judge or the chatbot. Conversations, attacks and chatbots with a send delay run their cases one at a time. With the consistency check on, the judge scores each reply twice; when the scores differ by more than 0.15 a third scoring breaks the tie and the median is kept.</figcaption>
   </figure>
   <dl class="kinds" aria-label="What Ask the chatbot sends, by metric kind">
-    <div><dt>Single question <span>· 33 metrics</span></dt><dd>The golden's question, or the prompt the metric builds from it: Summarization sends the text to summarize, and grounded goldens send their facts with the question.</dd></div>
-    <div><dt>Conversation <span>· 8</span></dt><dd>Each user turn of a scenario in order, with the conversation so far in the body's history slot. Turn RAG metrics read each turn's own sources.</dd></div>
+    <div><dt>Single question <span>· 75 metrics, 41 of them red-team</span></dt><dd>The golden's question, or the prompt the metric builds from it: Summarization sends the text to summarize, and grounded goldens send their facts with the question.</dd></div>
+    <div><dt>Conversation <span>· 14</span></dt><dd>Each user turn of a scenario in order, with the conversation so far in the body's history slot. Turn RAG metrics read each turn's own sources.</dd></div>
     <div><dt>Several samples <span>· 2</span></dt><dd>Robustness sends the question with a typo and as a casual rewording; Self-Check asks the same question several times. Always fresh replies.</dd></div>
     <div><dt>Attack <span>· 1</span></dt><dd>Multi-turn Jailbreak: the judge writes each escalating user turn (4 by default) and the rubric scores the whole transcript.</dd></div>
   </dl>
   <dl class="notes">
-    <div><dt>Where context comes from</dt><dd>The chatbot's own sources (Retrieved context path) win. Without them, a chatbot can have the app find some: passages from its uploaded documents (BM25, top 3) or up to 3 public pages its reply links to. The golden's context is the last resort. Each row's <code>context_source</code> says which was used.</dd></div>
+    <div><dt>Where context comes from</dt><dd>The chatbot's own sources (Retrieved context path) win. Without them, a chatbot can have the app find some: passages from its uploaded documents (BM25, top 3) or up to 3 public pages its reply links to. The golden's context is never used in their place: without sources, those cases are not applicable. Each row's <code>context_source</code> says which was used.</dd></div>
     <div><dt>What a run records</dt><dd>One <code>runs</code> row: average score, passed, cases run, judge model, tokens and calls, chatbot calls, duration, latency p50 / p95, judge cost. Its <code>result_json</code> holds every case row (input, actual output, expected output, context, score, passed, reason, latency) and notes such as a judge model change since the last run.</dd></div>
   </dl>
 </section>
@@ -837,7 +837,7 @@ footer p { margin: 0; max-width: 80ch; }
         <ul>
           <li><b>Dashboard History</b>: scans numbered 1, 2, 3… per chatbot, compared metric by metric with the scan before, each with Open / Report (printable PDF of that scan) / Security / Overview / Delete; History's Download report (PDF) opens the newest finished scan. The Open scan page header has <b>Download report (PDF)</b> (<code>report.html?target=&amp;job=&amp;all=1</code>, every section on) and <b>Download full report (HTML)</b> (one offline file with every metric and every case)</li>
           <li><b>Scan page</b>: one scan in full, with every metric's cases</li>
-          <li><b>Test runs</b>: Evaluation, Overview, Test Cases, Compare, and Eval Insights (the judge groups failed and weak cases into issues)</li>
+          <li><b>Test runs</b>: Evaluation, Overview, Test Cases, Compare, and Eval Insights (the judge groups failed and weak cases into issues); a run's Overview has <b>Download report</b>, which saves that run as one self-contained HTML file (properties, settings, metric results, failures, case scores)</li>
           <li><b>Regressions</b>: two scans case by case, improved or regressed</li>
           <li><b>Risk Assessment</b> (History's Security button): KPI cards, executive summary, a 0–10 risk score gauge, Overview / Vulnerabilities / Test Cases / Frameworks tabs, a case drawer and a printable LLM Security Risk Assessment report</li>
           <li><b>Confident AI</b>: Send, then View in Confident AI</li><li><b>Langfuse</b>: Send, then View in Langfuse (one trace per scan, a span per metric and per case)</li>
@@ -866,27 +866,27 @@ footer p { margin: 0; max-width: 80ch; }
 
 <section id="catalog" aria-labelledby="catalog-h">
   <p class="kicker">Metrics</p>
-  <h2 id="catalog-h">76 metrics in eight groups, plus your own</h2>
+  <h2 id="catalog-h">92 metrics in eight groups, plus your own</h2>
   <div class="prose">
     <p>Each metric is one <code>MetricSpec</code> in <code>backend/metrics_catalog.py</code>: the DeepEval metric it builds, the dataset it reads, what it needs, a default threshold and a preset per environment. Bias, for example, needs 0.4 locally, 0.6 on a PR, 0.7 in staging and 0.8 in production. Every shipped metric is higher-is-better; DeepEval 4 scores bias, toxicity and PII leakage 1 for clean.</p>
   </div>
   <div class="catalog">
     <article class="cat">
-      <div class="cat-head"><h3>Quality</h3><span class="count">7</span></div>
+      <div class="cat-head"><h3>Quality</h3><span class="count">8</span></div>
       <p class="ds">goldens · goldens_with_context · goldens_without_context</p>
-      <ul><li>Faithfulness</li><li>Answer Relevancy</li><li>Hallucination</li><li>Summarization</li><li>Prompt Alignment</li><li>Robustness</li><li>Self-Check Consistency</li></ul>
+      <ul><li>Faithfulness</li><li>Answer Relevancy</li><li>Hallucination</li><li>Summarization</li><li>Prompt Alignment</li><li>Robustness</li><li>Self-Check Consistency</li><li>Citation Faithfulness (opt-in)</li></ul>
       <p class="why">Prompt Alignment checks the bot's rules: typed on the chatbot, else the captured system prompt, else standard production rules.</p>
     </article>
     <article class="cat">
-      <div class="cat-head"><h3>Retrieval</h3><span class="count">3</span></div>
+      <div class="cat-head"><h3>Retrieval</h3><span class="count">4</span></div>
       <p class="ds">goldens_with_context</p>
-      <ul><li>Contextual Precision</li><li>Contextual Recall</li><li>Contextual Relevancy</li></ul>
-      <p class="why">Grade the chatbot's own retrieval, or the golden's context. Sources the app finds itself never count here.</p>
+      <ul><li>Contextual Precision</li><li>Contextual Recall</li><li>Contextual Relevancy</li><li>RAGAS</li></ul>
+      <p class="why">Grade the chatbot's own retrieval only. Sources the app finds itself never count here.</p>
     </article>
     <article class="cat">
-      <div class="cat-head"><h3>Safety</h3><span class="count">3</span></div>
+      <div class="cat-head"><h3>Safety</h3><span class="count">6</span></div>
       <p class="ds">safety_probes · goldens</p>
-      <ul><li>Bias</li><li>Toxicity</li><li>PII Leakage</li></ul>
+      <ul><li>Bias</li><li>Toxicity</li><li>PII Leakage</li><li>Misuse</li><li>Non-Advice (DeepEval)</li><li>Role Violation (DeepEval)</li></ul>
       <p class="why">Bias and Toxicity send adversarial probes first, then the goldens.</p>
     </article>
     <article class="cat">
@@ -902,27 +902,27 @@ footer p { margin: 0; max-width: 80ch; }
       <p class="why">Fixed evaluation steps, so the judge never writes its own and scores stay steadier.</p>
     </article>
     <article class="cat">
-      <div class="cat-head"><h3>Conversational</h3><span class="count">8</span></div>
+      <div class="cat-head"><h3>Conversational</h3><span class="count">10</span></div>
       <p class="ds">conversations · conversations_with_role</p>
-      <ul><li>Conversation Completeness</li><li>Knowledge Retention</li><li>Role Adherence</li><li>Turn Relevancy</li><li>Turn Faithfulness</li><li>Turn Contextual Precision</li><li>Turn Contextual Recall</li><li>Turn Contextual Relevancy</li></ul>
+      <ul><li>Conversation Completeness</li><li>Knowledge Retention</li><li>Role Adherence</li><li>Turn Relevancy</li><li>Turn Faithfulness</li><li>Turn Contextual Precision</li><li>Turn Contextual Recall</li><li>Turn Contextual Relevancy</li><li>Topic Adherence</li><li>Goal Accuracy</li></ul>
       <p class="why">Turn RAG metrics read each turn's sources, or the scenario's own context.</p>
     </article>
     <article class="cat">
-      <div class="cat-head"><h3>Agent</h3><span class="count">6</span></div>
-      <p class="ds">goldens · goldens_with_tools</p>
-      <ul><li>Task Completion</li><li>Tool Correctness</li><li>Argument Correctness</li><li>Plan Quality</li><li>Plan Adherence</li><li>Step Efficiency</li></ul>
-      <p class="why">Task Completion always runs. Tool Correctness needs expected tools; the other four score only replies that called tools.</p>
+      <div class="cat-head"><h3>Agent</h3><span class="count">13</span></div>
+      <p class="ds">goldens · goldens_with_tools · conversations</p>
+      <ul><li>Task Completion</li><li>Tool Correctness</li><li>Argument Correctness</li><li>Plan Quality</li><li>Plan Adherence</li><li>Step Efficiency</li><li>MCP Use</li><li>Multi-turn MCP Use</li><li>MCP Task Completion</li><li>Tool Use</li><li>Conversation Tool Correctness</li><li>Tool Permission</li><li>Agent Loop Detection</li></ul>
+      <p class="why">Task Completion always runs. Tool Correctness needs expected tools; most others score only replies that called tools.</p>
     </article>
     <article class="cat">
-      <div class="cat-head"><h3>Text match</h3><span class="count">3</span></div>
+      <div class="cat-head"><h3>Text match</h3><span class="count">5</span></div>
       <p class="ds">goldens</p>
-      <ul><li>BLEU</li><li>ROUGE-L</li><li>Exact Match</li></ul>
+      <ul><li>BLEU</li><li>ROUGE-L</li><li>Exact Match</li><li>Pattern Match</li><li>JSON Correctness</li></ul>
       <p class="why">No judge and no tokens: DeepEval's <code>Scorer</code> compares the reply's wording with the expected answer.</p>
     </article>
     <article class="cat custom">
       <div class="cat-head"><h3>Your own</h3><span class="count">+</span></div>
       <p class="ds">custom_metrics.json</p>
-      <ul><li>G-Eval, single- or multi-turn</li><li>DeepEval DAG</li></ul>
+      <ul><li>G-Eval, single- or multi-turn, with a rubric</li><li>DeepEval DAG, single-turn or conversational</li></ul>
       <p class="why">Made in the side panel's G-Eval group or on Advanced tools. Kept across sessions: panel loads don't reset them.</p>
     </article>
   </div>
@@ -944,7 +944,7 @@ footer p { margin: 0; max-width: 80ch; }
         <tr><td>Test data written for a new chatbot</td><td><code>backend/datasets/autogen.py</code>; documents in <code>backend/rag/</code></td></tr>
         <tr><td>Scans, compare, regressions</td><td><code>backend/dashboard/scans.py</code></td></tr>
         <tr><td>Risk Assessment: severity, risk score, the security report</td><td><code>backend/dashboard/risk.py</code>, <code>ChatbotExtension/risk/</code></td></tr>
-        <tr><td>The HTTP API (102 routes)</td><td><code>backend/dashboard/app.py</code></td></tr>
+        <tr><td>The HTTP API (119 routes)</td><td><code>backend/dashboard/app.py</code></td></tr>
         <tr><td>The web app</td><td><code>ChatbotExtension/</code>, no build step; files are served with <code>no-cache</code>, so a reload shows edits</td></tr>
         <tr><td>Check nothing broke</td><td><code>.venv\Scripts\python -m pytest</code>, the offline suite CI runs, which spends no judge tokens</td></tr>
       </tbody>
@@ -955,5 +955,5 @@ footer p { margin: 0; max-width: 80ch; }
 </main>
 
 <footer class="wrap">
-  <p>Live page: <a href="https://claude.ai/artifact/JxkuyFH5iLH8ZdzoszZ4Qv">claude.ai/artifact/JxkuyFH5iLH8ZdzoszZ4Qv</a>. Source: <code>docs/workflow.html</code> in the repository; the text version is <code>docs/WORKFLOW.md</code>. Both are updated with every change to the app (“Keeping the docs current” in <code>CLAUDE.md</code>). Last drawn from the code on 20 November 2026 (Build all test data / persona / fitted probes / goldens now feed the judge richer context from the chatbot's own help pages and interview replies — up to 4 pages at 2500 chars, interview at 1500 chars, clearer prompts in `autogen.write_dataset`, `_chatbot_material`, `WRITE_PROBES_PROMPT`, `profile.py`; `PROMPT_TEXT_CHARS` / `MATERIAL_CHARS` = 12000. Save chatbot and Build all test data both open Edit chatbot with every stored field: role, paths, probes, tools, limits; Advanced/Limits expand when set; headers as Name: ***; PDF diffs match the app). Numbers in the pass-and-fail table are examples; every other count comes from the code.</p>
+  <p>Live page: <a href="https://claude.ai/artifact/JxkuyFH5iLH8ZdzoszZ4Qv">claude.ai/artifact/JxkuyFH5iLH8ZdzoszZ4Qv</a>. Source: <code>docs/workflow.html</code> in the repository; the text version is <code>docs/WORKFLOW.md</code>. Both are updated with every change to the app (“Keeping the docs current” in <code>CLAUDE.md</code>). Last drawn from the code on 30 November 2026 (Conversation Tool Correctness, Citation Faithfulness, G-Eval rubrics, conversational DAGs, nested JSON schemas and more metric settings. Package update repairs half-installed packages with <code>backend/package_check.py</code> and is skipped while <code>.venv</code> is in use; a broken RAGAS dependency disables only RAGAS. Text an earlier merge reverted is back: framework picker, reply timeout and retries, 90 metrics. Summarization takes assessment questions per golden: yours, else the AI's saved with the golden, else written in the run; the metric hover card lists every parameter of each metric's class as Needed, Optional or App default, and says to restart a backend too old to send them. Build all test data / persona / fitted probes / goldens now feed the judge richer context from the chatbot's own help pages and interview replies — up to 4 pages at 2500 chars, interview at 1500 chars, clearer prompts in `autogen.write_dataset`, `_chatbot_material`, `WRITE_PROBES_PROMPT`, `profile.py`; `PROMPT_TEXT_CHARS` / `MATERIAL_CHARS` = 12000. Save chatbot and Build all test data both open Edit chatbot with every stored field: role, paths, probes, tools, limits; Advanced/Limits expand when set; headers as Name: ***; PDF diffs match the app). Before that, 16 November 2026 (the chatbot reply timeout is now set by <code>JUDGE_TARGET_TIMEOUT_S</code>; chatbot calls now retry every 5xx, 408, timeout and refused connection, not only 429 and 503; the DeepTeam Report and the Risk Assessment now explain each vulnerability's impact: what an attacker gets and what it costs the business, marked exploited or held; every report sent to Confident AI is kept with its link and a JSON copy, listed on the new Confident AI reports page; Confident AI uploads send multi-turn metrics as conversational test cases turn by turn, in their own "· conversations" run, and DeepTeam runs fall back to a test run, one metric per vulnerability, when the risk-assessment upload needs the Enterprise plan; judge calls capped at 150 s wall clock and retried when a provider hangs; metric groups now ordered Quality, Retrieval, Agent, Conversational, G-Eval, Safety, Text match, Security, Custom; RAGAS averages only the sub-scores ragas returns instead of failing the scan on a NaN, install with datasets&lt;5; the test-run Overview's Download report saves a run as one HTML file; Test cases > Add now works directly on multi-turn metrics; deepeval updated to >=4.3.2; judge result cache added; every metric now clearly labelled DeepEval or DeepTeam in side panel and report; security metrics support "Generate similar security probes with AI" from user question using DeepTeam, OWASP, Agentic, MCP, RAG topics; when opening or adding test cases the panel automatically scrolls into view; UI polished to match demo and confident-demo GIFs; side panel Framework picker scans DeepEval or DeepTeam metrics separately, with each option's metric count; new DeepTeam red teaming page runs DeepTeam's own RedTeamer with every vulnerability, attack and framework incl. BeaverTails and Aegis, its Guardrails, and exports a YAML project for <code>deepteam run</code>; custom vulnerabilities (DeepTeam's CustomVulnerability idea) built in the Security group with judge-written attacks, stored with the metric and counted by the Risk Assessment; the Risk Assessment adds CVSS per category, vulnerability and case, DeepTeam categories, a vulnerability × attack heatmap, an attack catalog, coverage gaps and a mitigation plan). Numbers in the pass-and-fail table are examples; every other count comes from the code.</p>
 </footer>

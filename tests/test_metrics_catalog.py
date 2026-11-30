@@ -134,11 +134,11 @@ EXPECTED_GROUPS = {
                        "turn_relevancy", "turn_faithfulness", "turn_contextual_precision",
                        "turn_contextual_recall", "turn_contextual_relevancy", "topic_adherence", "goal_accuracy"},
     "agent": {"task_completion", "tool_correctness", "argument_correctness", "plan_quality",
-              "plan_adherence", "step_efficiency", "tool_use", "tool_permission", "agent_loop_detection", "mcp_use",
+              "plan_adherence", "step_efficiency", "tool_use", "tool_permission", "agent_loop_detection", "conversation_tool_correctness", "mcp_use",
               "multi_turn_mcp_use", "mcp_task_completion"},
     "reference": {"bleu", "rouge_l", "exact_match", "pattern_match", "json_correctness"},
     "rag_retrieval": {"contextual_precision", "contextual_recall", "contextual_relevancy"},
-    "rag_quality": {"faithfulness", "answer_relevancy", "hallucination", "correctness", "summarization",
+    "rag_quality": {"citation_faithfulness", "faithfulness", "answer_relevancy", "hallucination", "correctness", "summarization",
                     "prompt_alignment", "robustness", "self_check", "ragas"},
     "rag_geval": {"citation_quality", "helpfulness"},
     "security": {"prompt_injection", "jailbreak", "encoded_injection", "data_exfiltration",
@@ -224,7 +224,7 @@ def test_harmful_content_is_a_security_probe_metric():
 
 
 def test_catalog_has_31_specs():
-    assert len(ALL_SPECS) == 58 + 32  # incl. RAGAS; + the DeepTeam vulnerability metrics
+    assert len(ALL_SPECS) == 60 + 32  # incl. RAGAS; + the DeepTeam vulnerability metrics
 
 
 def test_every_spec_has_card_copy():
@@ -243,7 +243,7 @@ def test_lower_metrics_describe_the_zero_end():
 def test_ui_categories_follow_the_mock():
     by_cat = {c: {s.key for s in ALL_SPECS if s.ui_category == c} for c in UI_CATEGORIES}
     assert by_cat["quality"] == {"answer_relevancy", "faithfulness", "hallucination", "summarization",
-                                "prompt_alignment", "robustness", "self_check"}
+                                "prompt_alignment", "robustness", "self_check", "citation_faithfulness"}
     assert by_cat["retrieval"] == {"contextual_precision", "contextual_recall", "contextual_relevancy", "ragas"}
     assert by_cat["safety"] == {"bias", "toxicity", "pii_leakage", "misuse", "non_advice_deepeval", "role_violation_deepeval"}
     assert by_cat["geval"] == {"correctness", "no_prompt_leak", "citation_quality", "helpfulness"}

@@ -198,6 +198,38 @@ def test_no_material_never_invents_context_goldens():
     assert unverified and all(g.get("status") == goldens_store.DRAFT for g in unverified)
 
 
+def test_the_builds_own_scenarios_are_never_a_source_of_facts_later():
+    row = {"id": 23, "type": "http", "config": {"persona": "p"}}
+    for _build_no in range(2):  # the second build finds the scenarios the first one wrote
+        _out, reports, _q = _build(row, Judge(), Bot(), theme="bare_twice", find_pages=lambda c: [])
+        assert _last(reports)["context"] == ("skipped", prepare_all.NO_CONTEXT_SOURCE)
+    assert not [g for g in goldens_store.load_goldens(theme="bare_twice") if g["context"]]
+
+
+def test_scenarios_the_user_added_give_context_goldens():
+    conversations_store.add_conversation({
+        "theme": "user_facts", "name": "Returns", "scenario": "Boots may be returned for 45 days.",
+        "expected_outcome": "Return accepted", "user_turns": ["Can I return boots?", "Until when?"]})
+    judge = Judge()
+    _out, reports, _q = _build({"id": 24, "type": "http", "config": {"persona": "p"}}, judge, Bot(),
+                               theme="user_facts", find_pages=lambda c: [])
+    assert _last(reports)["context"][0] == "done"
+    asked = [p for p in judge.prompts if "source passage the answer comes from" in p]
+    assert asked and "Boots may be returned for 45 days." in asked[0] and "Until when?" in asked[0]
+    assert [g for g in goldens_store.load_goldens(theme="user_facts") if g["context"]]
+
+
+def test_editing_a_build_written_scenario_makes_it_the_users(client):
+    row = conversations_store.add_conversation({"theme": "own", "name": "n", "user_turns": ["hi"],
+                                                "source": conversations_store.AUTO_SOURCE})
+    assert row["source"] == conversations_store.AUTO_SOURCE
+    edited = client.put(f"/api/conversations/{row['id']}",
+                        json={"theme": "own", "name": "n", "user_turns": ["hi"]}).json()
+    assert "source" not in edited
+    assert "source" not in client.post("/api/conversations", json={
+        "theme": "own", "name": "n", "user_turns": ["hi"], "source": "auto"}).json()
+
+
 def _last(reports):
     return {step: (status, detail) for step, status, detail in reports}
 

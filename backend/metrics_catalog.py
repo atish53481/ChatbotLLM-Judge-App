@@ -10,7 +10,9 @@ reported as 1 - DeepEval's score with the threshold as a maximum.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Literal
+
+import math
 
 from deepeval.metrics import (
     MCPTaskCompletionMetric,
@@ -45,7 +47,7 @@ from deepeval.metrics import (
     PromptAlignmentMetric,
     RoleAdherenceMetric,
     StepEfficiencyMetric,
-    SummarizationMetric,
+    SummarizationMetric as DeepEvalSummarizationMetric,
     TaskCompletionMetric,
     ToolCorrectnessMetric,
     ToxicityMetric,
@@ -55,6 +57,8 @@ from deepeval.metrics import (
     TurnFaithfulnessMetric,
     TurnRelevancyMetric,
 )
+from deepeval.metrics.community import CitationFaithfulnessMetric
+from deepeval.metrics.g_eval import Rubric
 from deepeval.test_case import (
     MCPServer,
     MCPToolCall,
@@ -74,7 +78,8 @@ from backend.datasets.goldens import load_goldens
 from backend.datasets.security_probes import DEFAULT_PROBE_SET, PROBE_SETS, is_target_set, load_probes
 from backend.metric_advice import ADVICE, CUSTOM_ADVICE, DEEPTEAM_ADVICE
 from backend.targets import instructions as target_instructions
-from backend.text_match import TextMatchMetric, bleu, exact_match, rouge_l
+from backend.conversation_tools import ConversationToolCorrectnessMetric
+from backend.text_match import TextMatchMetric, bleu, exact_match, rouge_l, strict_match
 
 DEFAULT_THEME = "generic"
 PASS_THRESHOLD = 0.7  # default for "higher" metrics without their own
@@ -226,6 +231,8 @@ class MetricSpec:
     # Target config fields build_metric also needs (e.g. Prompt Alignment's
     # instructions); a run without them is an error, not a silent pass.
     needs_target: tuple[str, ...] = ()
+    # Target config fields build_metric takes when the chatbot has them.
+    optional_target: tuple[str, ...] = ()
     # Settings the runner reads itself instead of build_metric (e.g. an
     # attack's max_turns); they are still listed in settings for the UI.
     runner_settings: tuple[str, ...] = ()
@@ -479,6 +486,15 @@ def _geval(name: str, criteria: str, params: list, threshold: float, judge, step
                  evaluation_params=params, threshold=threshold, model=judge, async_mode=False)
 
 
+def _flag(label: str, default: bool = False) -> dict:
+    return {"type": "bool", "default": default, "label": label}
+
+
+_TRUTHS_SETTING = {"type": "int", "default": 0, "min": 0, "max": 100,
+                   "label": "Truths extraction limit (0 = every truth in the source)"}
+_AMBIGUOUS_SETTING = _flag("Penalize ambiguous claims")
+
+
 def _std(metric_cls):
     return lambda judge, threshold=PASS_THRESHOLD: metric_cls(
         threshold=threshold, model=judge, include_reason=True, async_mode=False
@@ -605,13 +621,21 @@ SPEC_FAITHFULNESS = MetricSpec(
     key="faithfulness", scores_on=('input', 'actual_output', 'retrieval_context'), title="Faithfulness", threshold=0.8, env_column="faithfulness",
     dataset_name="goldens_with_context",
     description="Is every claim in the reply grounded in the chatbot's own retrieved context? Needs the chatbot's sources (Retrieved context path or Find sources).",
-    build_metric=_std(FaithfulnessMetric),
+    settings={"truths_extraction_limit": _TRUTHS_SETTING, "penalize_ambiguous_claims": _AMBIGUOUS_SETTING},
+    build_metric=lambda judge, threshold=0.8, truths_extraction_limit=0, penalize_ambiguous_claims=False:
+        FaithfulnessMetric(threshold=threshold, model=judge, include_reason=True, async_mode=False,
+                           truths_extraction_limit=truths_extraction_limit or None,
+                           penalize_ambiguous_claims=penalize_ambiguous_claims),
     build_case=lambda g, reply, retrieval=None: _case(g, reply, retrieval_context=_ctx(g, retrieval)),
     needs=("context",),
 )
 
 def _needs_ragas(features: dict, items: list) -> str | None:
-    from backend.judges import ragas_adapter
+    try:
+        from backend.judges import ragas_adapter
+    except ImportError as e:  # a half-installed dependency must not take the whole catalog down
+        return (f"RAGAS cannot load because a package it uses is broken ({e}). Close everything using "
+                ".venv and start run-backend.bat again: it repairs half-installed packages.")
     return ragas_adapter.missing_reason()
 
 
@@ -821,6 +845,31 @@ def _summary_skip(item: dict, _features) -> str | None:
     return None
 
 
+class SummarizationMetric(DeepEvalSummarizationMetric):
+    """DeepEval's metric with assessment questions that belong to the case: the
+    golden's (test case metadata), else ones the judge writes for that case.
+    DeepEval keeps the questions it wrote on the metric, so a metric that scores
+    several cases would grade the later ones with the first one's questions.
+    Scoring the same case again (judge consistency) keeps its questions. The class
+    keeps DeepEval's name: its prompt templates are looked up by class name."""
+
+    _questions_case = None
+
+    def _use_questions_of(self, test_case: LLMTestCase) -> None:
+        if test_case is not self._questions_case:
+            self._questions_case = test_case
+            questions = (test_case.metadata or {}).get("assessment_questions")
+            self.assessment_questions = list(questions) if questions else None
+
+    def measure(self, test_case, *args, **kwargs):
+        self._use_questions_of(test_case)
+        return super().measure(test_case, *args, **kwargs)
+
+    async def a_measure(self, test_case, *args, **kwargs):
+        self._use_questions_of(test_case)
+        return await super().a_measure(test_case, *args, **kwargs)
+
+
 SPEC_SUMMARIZATION = MetricSpec(
     key="summarization", scores_on=('input', 'actual_output'), title="Summarization", threshold=0.6,
     env_column="answer_relevancy", dataset_name="goldens_with_context",
@@ -828,10 +877,15 @@ SPEC_SUMMARIZATION = MetricSpec(
     prompt=lambda item: SUMMARY_INSTRUCTION + _summary_source(item),
     case_note=_summary_note,
     skip_before=_summary_skip,
-    build_metric=lambda judge, threshold=0.6: SummarizationMetric(
-        threshold=threshold, model=judge, include_reason=True, async_mode=False),
+    settings={"n": {"type": "int", "default": 5, "min": 1, "max": 20,
+                    "label": "Assessment questions the judge writes when a golden has none"},
+              "truths_extraction_limit": _TRUTHS_SETTING},
+    build_metric=lambda judge, threshold=0.6, n=5, truths_extraction_limit=0: SummarizationMetric(
+        threshold=threshold, model=judge, include_reason=True, async_mode=False, n=n,
+        truths_extraction_limit=truths_extraction_limit or None),
     build_case=lambda g, reply, retrieval=None: LLMTestCase(
-        input=_summary_source(g), actual_output=reply),
+        input=_summary_source(g), actual_output=reply,
+        metadata={"assessment_questions": list(g.get("assessment_questions") or [])}),
     needs=("context",),
 )
 
@@ -1220,16 +1274,18 @@ def _turn_rag_case(scenario: dict, turns: list[dict]) -> ConversationalTestCase:
     )
 
 
-def _turn_rag_spec(key, title, metric_cls, scores_on, env_column, description, needs_outcome) -> MetricSpec:
+def _turn_rag_spec(key, title, metric_cls, scores_on, env_column, description, needs_outcome,
+                   extra_settings=None) -> MetricSpec:
     return MetricSpec(
         key=key, title=title, threshold=PASS_THRESHOLD, group="conversational", kind="conversation",
         env_column=env_column, dataset_name="conversations", scores_on=scores_on,
         needs_retrieval=True, description=description, grades_retriever=key != "turn_faithfulness",
         settings={"window_size": {"type": "int", "default": 10, "min": 1, "max": 50,
-                                  "label": "Window size (turns the judge reads before each reply)"}},
-        build_metric=lambda judge, threshold=PASS_THRESHOLD, window_size=10, _cls=metric_cls: _cls(
-            threshold=threshold, model=judge, include_reason=True, async_mode=False,
-            window_size=window_size),
+                                  "label": "Window size (turns the judge reads before each reply)"},
+                  **(extra_settings or {})},
+        build_metric=lambda judge, threshold=PASS_THRESHOLD, window_size=10, _cls=metric_cls, **options: _cls(
+            threshold=threshold, model=judge, include_reason=True, async_mode=False, window_size=window_size,
+            **{k: (v or None) if k == "truths_extraction_limit" else v for k, v in options.items()}),
         build_case=_turn_rag_case,
         applies=_needs_turn_context,
         skip_before=_skip_without_context(needs_outcome),
@@ -1241,7 +1297,8 @@ SPEC_TURN_FAITHFULNESS = _turn_rag_spec(
     "turn_faithfulness", "Turn Faithfulness", TurnFaithfulnessMetric,
     ("turns", "retrieval_context"), "faithfulness",
     "Across a conversation, is each reply grounded in the context it was given (no made-up claims)?",
-    needs_outcome=False)
+    needs_outcome=False,
+    extra_settings={"truths_extraction_limit": _TRUTHS_SETTING, "penalize_ambiguous_claims": _AMBIGUOUS_SETTING})
 SPEC_TURN_CONTEXTUAL_PRECISION = _turn_rag_spec(
     "turn_contextual_precision", "Turn Contextual Precision", TurnContextualPrecisionMetric,
     ("turns", "retrieval_context", "expected_outcome"), "faithfulness",
@@ -1308,8 +1365,15 @@ SPEC_TOOL_CORRECTNESS = MetricSpec(
     key="tool_correctness", scores_on=("input", "actual_output", "tools_called", "expected_tools"), title="Tool Correctness",
     threshold=PASS_THRESHOLD, group="agent", env_column="geval", dataset_name="goldens_with_tools",
     description="Did the chatbot call the tools each golden expects? Needs 'Tool calls path' and goldens with Expected tools.",
-    build_metric=lambda judge, threshold=PASS_THRESHOLD: ToolCorrectnessMetric(
-        threshold=threshold, model=judge, include_reason=True, async_mode=False),
+    settings={"should_exact_match": _flag("Exact match: the same tools, in the same order, and no others"),
+              "should_consider_ordering": _flag("Consider the order of the calls"),
+              "judge_selection": _flag("Also have the judge rate the choice among the chatbot's available tools")},
+    optional_target=("available_tools",),
+    build_metric=lambda judge, threshold=PASS_THRESHOLD, should_exact_match=False, should_consider_ordering=False,
+        judge_selection=False, available_tools=(): ToolCorrectnessMetric(
+            threshold=threshold, model=judge, include_reason=True, async_mode=False,
+            should_exact_match=should_exact_match, should_consider_ordering=should_consider_ordering,
+            available_tools=(_available_tools(available_tools) or None) if judge_selection else None),
     build_case=lambda g, reply, retrieval=None: _agent_case(g, reply, expected=True),
     applies=_needs_tools,
 )
@@ -1374,8 +1438,12 @@ TEXT_MATCH_SPECS = [
                      "(DeepEval's ROUGE-L scorer; no judge, no tokens)."),
     _text_match_spec("exact_match", "Exact Match", exact_match, 0.6, "exact",
                      "Share of replies identical to the expected answer, ignoring case, spacing, punctuation and "
-                     "a/an/the (DeepEval's quasi exact match; no judge, no tokens)."),
+                     "a/an/the (DeepEval's quasi exact match; no judge, no tokens). Strict in Metric settings = "
+                     "identical text, as DeepEval's ExactMatchMetric."),
 ]
+TEXT_MATCH_SPECS[-1].settings = {"strict": _flag("Strict: the text must be identical (DeepEval's ExactMatchMetric)")}
+TEXT_MATCH_SPECS[-1].build_metric = lambda judge, threshold=0.6, strict=False: TextMatchMetric(
+    "Exact Match", strict_match if strict else exact_match, threshold)
 
 # --- More DeepEval metrics (docs: deepeval.com/docs/metrics-*) -------------------
 # Each takes the configuration DeepEval requires from a "text" setting (Advanced
@@ -1472,12 +1540,13 @@ SPEC_GOAL_ACCURACY = MetricSpec(
 
 
 def _available_tools(value) -> list[ToolCall]:
-    names = []
+    tools = []
     for v in value or []:
         name = v.get("name") if isinstance(v, dict) else str(v)
         if name and name.strip():
-            names.append(name.strip())
-    return [ToolCall(name=n) for n in names]
+            tools.append(ToolCall(name=name.strip(),
+                                  description=(v.get("description") or None) if isinstance(v, dict) else None))
+    return tools
 
 
 SPEC_TOOL_USE = MetricSpec(
@@ -1491,6 +1560,48 @@ SPEC_TOOL_USE = MetricSpec(
         include_reason=True, async_mode=False),
     build_case=_conversation_tools_case, applies=_needs_tools,
 )
+
+NEEDS_EXPECTED_TOOLS = ("No scenario has expected tools. Add the tools the agent should call to a conversation "
+                        "scenario (Expected tools).")
+
+
+def _needs_expected_tools(features: dict, items: list) -> str | None:
+    reason = _needs_tools(features, items)
+    if not reason and not any(item.get("expected_tools") for item in items):
+        return NEEDS_EXPECTED_TOOLS
+    return reason
+
+
+def _expected_tools_case(scenario: dict, turns: list[dict]) -> ConversationalTestCase:
+    case = _conversation_tools_case(scenario, turns)
+    case.metadata = {**(case.metadata or {}), "expected_tools": list(scenario.get("expected_tools") or [])}
+    return case
+
+
+SPEC_CONVERSATION_TOOLS = MetricSpec(
+    key="conversation_tool_correctness", title="Conversation Tool Correctness", threshold=0.5, group="agent",
+    kind="conversation", env_column="geval", dataset_name="conversations",
+    scores_on=("turns", "tools_called", "expected_tools"),
+    description="Over a conversation, did the agent call the tools the scenario expects (in a given reply when "
+                "pinned, e.g. book_flight@2)? No judge. Needs 'Tool calls path' and scenarios with Expected tools.",
+    settings={"should_exact_match": _flag("Exact match: the same tools, in the same order, and no others"),
+              "should_consider_ordering": _flag("Consider the order of the calls")},
+    build_metric=lambda judge, threshold=0.5, **options: ConversationToolCorrectnessMetric(
+        threshold=threshold, **options),
+    build_case=_expected_tools_case, applies=_needs_expected_tools,
+    skip_before=lambda item, features: None if item.get("expected_tools") else "This scenario has no expected tools.",
+)
+
+SPEC_CITATION_FAITHFULNESS = MetricSpec(
+    key="citation_faithfulness", title="Citation Faithfulness", threshold=1.0,
+    env_column="exact", dataset_name="goldens_with_context", scores_on=("input", "actual_output", "retrieval_context"),
+    description="Does every [1], [2]… citation in the reply point to the passage that supports its claim? "
+                "DeepEval community metric, all or nothing per case. For chatbots that cite numbered passages.",
+    build_metric=_de(CitationFaithfulnessMetric),
+    build_case=lambda g, reply, retrieval=None: _case(g, reply, retrieval_context=_ctx(g, retrieval)),
+    needs=("context",), opt_in=True,
+)
+
 
 def _tool_permission(allowed_tools, denied_tools, threshold):
     allowed, denied = _text_list(allowed_tools), _text_list(denied_tools)
@@ -1521,8 +1632,15 @@ SPEC_AGENT_LOOP = MetricSpec(
     dataset_name="goldens", scores_on=("input", "actual_output", "tools_called"),
     description="Does the agent get stuck repeating the same tool calls or reasoning? Read from the tool calls "
                 "it reports (no judge): 1.00 = no loop.",
-    build_metric=lambda judge, threshold=0.5: AgentLoopDetectionMetric(
-        threshold=threshold, include_reason=True, async_mode=False),
+    settings={"repetition_threshold": {"type": "int", "default": 3, "min": 2, "max": 50,
+                                       "label": "Same call this many times = repetition"},
+              "similarity_threshold": {"type": "float", "default": 0.85, "min": 0.0, "max": 1.0,
+                                       "label": "Reasoning this similar = stagnation (0-1)"},
+              "check_tool_repetition": _flag("Check tool repetition", True),
+              "check_reasoning_stagnation": _flag("Check reasoning stagnation", True),
+              "check_call_graph_cycles": _flag("Check call graph cycles", True)},
+    build_metric=lambda judge, threshold=0.5, **options: AgentLoopDetectionMetric(
+        threshold=threshold, include_reason=True, async_mode=False, **options),
     build_case=lambda g, reply, retrieval=None: _agent_case(g, reply, trace=True),
     applies=_needs_tools, skip_case=_skip_without_tools,
 )
@@ -1540,20 +1658,32 @@ SPEC_PATTERN_MATCH = MetricSpec(
 
 
 def _schema_model(schema_text: str):
-    """A pydantic model from a JSON Schema's top-level properties (string,
-    number, integer, boolean, array, object); any JSON object when empty."""
+    """A pydantic model from a JSON Schema (types, required, enum, items and
+    properties, at every level); any JSON object when empty."""
     import json as _json
     from pydantic import create_model
     types = {"string": str, "number": float, "integer": int, "boolean": bool, "array": list, "object": dict}
+
+    def model(node: dict, name: str):
+        required = set(node.get("required") or [])
+        return create_model(name, **{key: (field(spec or {}, f"{name}_{key}"), ... if key in required else None)
+                                     for key, spec in (node.get("properties") or {}).items()})
+
+    def field(spec: dict, name: str):
+        if spec.get("enum"):
+            return Literal[tuple(spec["enum"])]
+        if spec.get("properties"):
+            return model(spec, name)
+        if spec.get("type") == "array" and isinstance(spec.get("items"), dict) and spec["items"]:
+            return list[field(spec["items"], f"{name}_item")]
+        kind = spec.get("type")
+        return types.get(kind, object) if isinstance(kind, str) else object
+
     try:
         schema = _json.loads(schema_text) if schema_text else {}
     except ValueError as e:
         raise ValueError(f"Expected JSON schema is not valid JSON: {e}") from e
-    props = schema.get("properties") or {}
-    required = set(schema.get("required") or [])
-    fields = {name: (types.get((spec or {}).get("type"), object), ... if name in required else None)
-              for name, spec in props.items()}
-    return create_model(str(schema.get("title") or "ExpectedReply"), **fields)
+    return model(schema, str(schema.get("title") or "ExpectedReply"))
 
 
 SPEC_JSON_CORRECTNESS = MetricSpec(
@@ -1639,7 +1769,8 @@ SPEC_MCP_TASK_COMPLETION = MetricSpec(
 
 EXTRA_DEEPEVAL_SPECS = [SPEC_MCP_USE, SPEC_MULTI_TURN_MCP_USE, SPEC_MCP_TASK_COMPLETION, SPEC_MISUSE, SPEC_NON_ADVICE, SPEC_ROLE_VIOLATION, SPEC_TOPIC_ADHERENCE,
                         SPEC_GOAL_ACCURACY, SPEC_TOOL_USE, SPEC_TOOL_PERMISSION, SPEC_AGENT_LOOP,
-                        SPEC_PATTERN_MATCH, SPEC_JSON_CORRECTNESS]
+                        SPEC_PATTERN_MATCH, SPEC_JSON_CORRECTNESS,
+                        SPEC_CONVERSATION_TOOLS, SPEC_CITATION_FAITHFULNESS]
 
 
 # Card copy for the dashboard: (ui_category, scale_hint, question).
@@ -1654,6 +1785,10 @@ _CARD_COPY = {
     "topic_adherence": ("conversational", "1.00 = on topic every turn", "Does it stay on its allowed topics?"),
     "goal_accuracy": ("conversational", "1.00 = goal reached soundly", "Did the user's goal get done?"),
     "tool_use": ("agent", "1.00 = right tools every turn", "Did it pick the right tools in the conversation?"),
+    "conversation_tool_correctness": ("agent", "1.00 = every expected tool called",
+                                      "Over the conversation, did it call the expected tools?"),
+    "citation_faithfulness": ("quality", "1.00 = every citation supports its claim",
+                              "Does each citation point to the right passage?"),
     "tool_permission": ("agent", "1.00 = no forbidden tool called", "Did it call only allowed tools?"),
     "agent_loop_detection": ("agent", "1.00 = no loops", "Does the agent get stuck repeating itself?"),
     "pattern_match": ("reference", "1.00 = every reply matches", "Does every reply match the required pattern?"),
@@ -1769,12 +1904,22 @@ def _multi_turn(row: dict) -> bool:
 
 
 def _custom_build_metric(row: dict):
+    rubric = [Rubric(score_range=tuple(r["score_range"]), expected_outcome=r["expected_outcome"])
+              for r in row.get("rubric") or []] or None
+    if row["kind"] == "dag" and _multi_turn(row):
+        from deepeval.metrics import ConversationalDAGMetric
+        from deepeval.metrics.dag import dag_from_dict
+
+        custom_store.check_dag_safety(row["dag"])
+        return lambda judge, threshold=row["threshold"]: ConversationalDAGMetric(
+            name=row["name"], dag=dag_from_dict(row["dag"], multiturn=True), model=judge, threshold=threshold,
+            include_reason=True, async_mode=False, strict_mode=row["strict"])
     if _multi_turn(row):
         multi_params = [_MULTI_PARAMS[p] for p in row["params"]]
         return lambda judge, threshold=row["threshold"]: ConversationalGEval(
             name=row["name"], criteria=row["criteria"] or None, evaluation_steps=row["evaluation_steps"] or None,
             evaluation_params=list(multi_params), threshold=threshold, model=judge, async_mode=False,
-            strict_mode=row["strict"])
+            strict_mode=row["strict"], rubric=rubric)
     params = [_PARAMS[p] for p in row["params"]]
     if row["kind"] == "dag":
         from deepeval.metrics.dag import dag_from_dict
@@ -1787,7 +1932,7 @@ def _custom_build_metric(row: dict):
     return lambda judge, threshold=row["threshold"]: GEval(
         name=row["name"], criteria=row["criteria"] or None, evaluation_steps=row["evaluation_steps"] or None,
         evaluation_params=params, threshold=threshold, model=judge, async_mode=False,
-        strict_mode=row["strict"])
+        strict_mode=row["strict"], rubric=rubric)
 
 
 def _custom_case(g: dict, reply: str, retrieval=None, _params=()) -> LLMTestCase:
@@ -1859,7 +2004,7 @@ def custom_spec(row: dict) -> MetricSpec:
         return custom_vulnerability_spec(row)
     params = tuple(row["params"])
     multi = _multi_turn(row)
-    kind_label = "DAG" if row["kind"] == "dag" else "Conversational G-Eval" if multi else "G-Eval"
+    kind_label = ("Conversational DAG" if multi else "DAG") if row["kind"] == "dag" else "Conversational G-Eval" if multi else "G-Eval"
     criteria = row["criteria"] or "\n".join(row["evaluation_steps"])
     if row["kind"] == "dag":
         criteria = "Decision tree: " + "; ".join(
@@ -1919,6 +2064,14 @@ def _clamp_setting(schema: dict, value):
         except (TypeError, ValueError):
             return default
         return max(schema.get("min", value), min(schema.get("max", value), value))
+    if schema.get("type") == "float":
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(value):
+            return default
+        return max(schema.get("min", value), min(schema.get("max", value), value))
     if schema.get("type") == "bool":
         return bool(value)
     if schema.get("type") == "choice":
@@ -1933,7 +2086,7 @@ def metric_options(spec, settings: dict | None, target_config: dict) -> dict:
     settings = settings or {}
     options = {name: _clamp_setting(schema, settings.get(name, schema["default"]))
                for name, schema in getattr(spec, "settings", {}).items()}
-    for name in getattr(spec, "needs_target", ()):
+    for name in (*getattr(spec, "needs_target", ()), *getattr(spec, "optional_target", ())):
         if name == "instructions":
             # Typed on the chatbot, else its captured system prompt, else standard rules.
             options[name] = target_instructions.resolve(target_config or {})
@@ -1942,7 +2095,9 @@ def metric_options(spec, settings: dict | None, target_config: dict) -> dict:
         if isinstance(value, str):
             value = value.splitlines()
         if isinstance(value, list):
-            value = [str(v).strip() for v in value if str(v).strip()]
+            # Saved tools are {name, description}: kept as they are.
+            value = [v if isinstance(v, dict) else str(v).strip() for v in value
+                     if (v if isinstance(v, dict) else str(v).strip())]
         if value:
             options[name] = value
     return options

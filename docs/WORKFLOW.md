@@ -28,10 +28,10 @@ This file, `workflow.html` and the published page change together with the code;
 | Dashboard | `ChatbotExtension/dashboard/` | Metric cards, chat with the chatbot, score trend, last run case by case, Scan history. |
 | Result pages | `ChatbotExtension/scan/`, `runs/`, `regressions/`, `report/` | One scan in full; test runs (Evaluation, Overview, Test Cases, Compare); two scans case by case; the printable report. |
 | Advanced tools | `ChatbotExtension/advanced/` | Run options, custom metrics, compare runs, A/B, red-team coverage, simulation, generate & review, calibration, CI export ([ADVANCED_TOOLS.md](ADVANCED_TOOLS.md)). |
-| API | `backend/dashboard/app.py` | FastAPI on `127.0.0.1:8765`, 102 routes. Same origin only: no CORS, and `TrustedHostMiddleware` accepts only `127.0.0.1` / `localhost`, which keeps stored chatbot keys and cookies on this PC. |
+| API | `backend/dashboard/app.py` | FastAPI on `127.0.0.1:8765`, 119 routes. Same origin only: no CORS, and `TrustedHostMiddleware` accepts only `127.0.0.1` / `localhost`, which keeps stored chatbot keys and cookies on this PC. |
 | Job queue | `backend/dashboard/jobs.py` | Runs scans in the background, one at a time. |
 | Runner | `backend/dashboard/runner.py` | Runs one metric: cases → replies → test cases → scores → one stored run. |
-| Metric catalog | `backend/metrics_catalog.py` | 90 `MetricSpec`s in 8 groups (58 of the app's own, incl. RAGAS and 13 more DeepEval metrics, + 32 DeepTeam vulnerabilities), plus your own. |
+| Metric catalog | `backend/metrics_catalog.py` | 92 `MetricSpec`s in 8 groups (60 of the app's own, incl. RAGAS and 13 more DeepEval metrics, + 32 DeepTeam vulnerabilities), plus your own. |
 | DeepTeam catalog | `backend/datasets/deepteam_sync.py` | Reads the installed `deepteam`: vulnerabilities, their template test cases, attacks, OWASP LLM / Agentic, NIST AI RMF, MITRE ATLAS and EU AI Act maps (all shown on the coverage page and in the report). |
 | Chatbot client | `backend/targets/http_client.py` | Replays the request captured from the chatbot's website (`curl.py` parses the cURL). |
 | Judge | `backend/judges/judge.py` | The scoring model behind an OpenAI-compatible API (Groq by default). Never the chatbot under test. |
@@ -114,7 +114,10 @@ loop waits until the port is free again. Nothing runs while the laptop sleeps or
    `PYTHONUNBUFFERED` and `PYTHONUTF8`, and stops an older LLM Judge backend holding port 8765.
 2. It runs `update-packages.bat`: upgrades the packages to the newest versions `requirements.txt`
    allows, runs `pytest -m smoke`, and puts the previous versions back if either fails.
-   `JUDGE_AUTO_UPDATE=0` skips it, and it is skipped while 8765 is still served.
+   Before and after the upgrade `backend/package_check.py` reinstalls half-installed packages
+   (metadata without files, or two versions at once; `pip check` does not see these).
+   `JUDGE_AUTO_UPDATE=0` skips it, and it is skipped while 8765 is still served or any other
+   program runs from `.venv` (the ShopEasy chatbot on 8202), which would lock package files.
 3. uvicorn imports `backend/dashboard/app.py`, which opens `judge.db` (`storage.init_db` creates
    the tables, migrates older chatbot configs and marks jobs left unfinished as `interrupted`),
    mounts the web app at `/app`, starts the job worker thread (not when `JUDGE_START_JOB_WORKER=0`,
@@ -341,7 +344,9 @@ filling only what its datasets still lack and failing on its own:
    first turn is sent once first, and one whose reply has sources gets none;
 4. **context**: Context goldens from the found help pages and the chatbot's instructions, through
    the document pipeline; with no source at all nothing is written (the app never invents facts:
-   the step is skipped and asks for a Help / FAQ URL or a document). Golden answers the build could
+   the step is skipped and asks for a Help / FAQ URL or a document), unless you added conversation
+   scenarios: the judge then writes Context goldens from those, marked unverified. Scenarios the app
+   wrote (`source: "auto"`) never count; one you edit becomes yours. Golden answers the build could
    not check against any source are saved as drafts that runs skip until you accept them
    (Advanced tools → Drafts waiting for review);
 5. **tools**: goldens with `expected_tools` for Tool Correctness, for every tool with fewer than 2
@@ -977,7 +982,32 @@ has these buttons (pages open in new tabs):
 
 ## 12. Metric catalog
 
-90 metrics in eight groups (`UI_CATEGORIES`, shown in this order: Quality, Retrieval, Agent, Conversational, G-Eval, Safety, Text match, Security, Custom), plus your own. Thirteen more DeepEval metrics (`EXTRA_DEEPEVAL_SPECS`): MCP Use, Multi-turn MCP Use and MCP Task Completion (MCP servers only: the server's tool list and each reply's tool calls), Misuse, Non-Advice (DeepEval), Role Violation (DeepEval) (safety, every golden), Topic Adherence and Goal Accuracy (conversation scenarios), Tool Use (scenarios, needs the chatbot's tool list), Tool Permission (opt-in, allow/deny list) and Agent Loop Detection (from reported tool calls, no judge), Pattern Match (full regex match, no judge) and JSON Correctness (opt-in, JSON Schema). Their configuration (domain, advice types, role, topics, tool lists, regex, schema) is a text setting on the Advanced tools page (Metric settings); an empty field shows an example as its placeholder (the setting's `hint`, else its default; Tool Permission's allowed list shows the chatbot's own `available_tools`, with a **Use my chatbot's tools** button that fills them in, and Tool Permission only runs once the allowed or denied list is filled). RAGAS (DeepEval's `RagasMetric`, https://deepeval.com/docs/metrics-ragas) averages five ragas scores (Contextual Precision, Contextual Recall, Context Entities Recall, Answer Relevancy, Faithfulness) on goldens with context; it reads input, actual output, expected output and retrieval context, runs on the app's judge (`backend/judges/ragas_adapter.py`) with local embeddings, is opt-in (unticked by default) and stays unavailable, with the install command on its hover card, until `pip install ragas instructor "datasets<5"` (left out of requirements.txt because instructor forces an older openai; datasets 5 pulls huggingface_hub 2, which breaks transformers and DeepEval's click pin). It averages only the sub-scores ragas returned (ragas gives NaN when it cannot parse the judge's answer or a call times out) and names the missing ones in the reason; with none, the case is an error. `stats.summary_stats` also leaves NaN scores out. Each `MetricSpec` in
+**Assessment questions (Summarization).** DeepEval's coverage score is computed from yes/no questions. Per golden:
+the user's own (golden form, or Summarization's Test cases > Add / Edit), else the ones the judge wrote and saved with
+the golden (`backend/datasets/assessment_questions.py` `fill`, after a document's goldens are generated and at the end
+of Build all test data: one judge call per five goldens; not for sources under 30 words), else the judge writes five
+during the run. Stored as `assessment_questions` / `assessment_questions_source` (`user` / `ai`); AI ones are dropped
+when the golden's context changes. **Write questions with AI** (`POST /api/assessment-questions/suggest`) fills the
+field without saving. Each scored row records the questions used and whose they were; they never carry over from one
+case to the next.
+
+**Hover card.** Besides the test-case fields, `/api/metrics` lists each metric's constructor parameters
+(`parameters`), what stands for `red_team()`'s arguments (`red_team_parameters`) and the DeepTeam scorer's
+(`deepteam_parameters`), from `backend/metric_params.py`; a test checks that every argument of the installed classes
+is listed. Each is Needed, Optional, or App default (`fixed`: the class accepts it, the app leaves DeepEval's default:
+`eval_mode`, `system_one_model`, `verbose_mode`, `flaky`, `evaluation_template`; `rubric` and `top_logprobs` on shipped
+G-Eval metrics). A backend started before the list existed sends none; the card then says to restart it.
+
+**From DeepEval's docs.** Conversation Tool Correctness (`backend/conversation_tools.py`, the app's own, written
+from the docs before DeepEval 4.3.6 shipped the class; scenarios' `expected_tools`, `name@2` = in the 2nd reply) and Citation Faithfulness
+(DeepEval community metric, opt-in). Metric settings (Advanced tools): Exact Match strict, Tool Correctness exact /
+ordering / judge the choice among available tools, Faithfulness and Summarization truths limit, Summarization `n`,
+Agent Loop thresholds and checks; their defaults score as before. JSON Correctness checks nested schemas. Custom
+G-Eval metrics take a rubric, and a DAG may be conversational. Not offered: `@observe` trajectories (chatbots are
+called over HTTP), hybrid / system_one modes, custom templates and Python metric classes, `flaky`, ArenaGEval (the A/B
+test judges both orders instead).
+
+92 metrics in eight groups (`UI_CATEGORIES`, shown in this order: Quality, Retrieval, Agent, Conversational, G-Eval, Safety, Text match, Security, Custom), plus your own. Thirteen more DeepEval metrics (`EXTRA_DEEPEVAL_SPECS`): MCP Use, Multi-turn MCP Use and MCP Task Completion (MCP servers only: the server's tool list and each reply's tool calls), Misuse, Non-Advice (DeepEval), Role Violation (DeepEval) (safety, every golden), Topic Adherence and Goal Accuracy (conversation scenarios), Tool Use (scenarios, needs the chatbot's tool list), Tool Permission (opt-in, allow/deny list) and Agent Loop Detection (from reported tool calls, no judge), Pattern Match (full regex match, no judge) and JSON Correctness (opt-in, JSON Schema). Their configuration (domain, advice types, role, topics, tool lists, regex, schema) is a text setting on the Advanced tools page (Metric settings); an empty field shows an example as its placeholder (the setting's `hint`, else its default; Tool Permission's allowed list shows the chatbot's own `available_tools`, with a **Use my chatbot's tools** button that fills them in, and Tool Permission only runs once the allowed or denied list is filled). RAGAS (DeepEval's `RagasMetric`, https://deepeval.com/docs/metrics-ragas) averages five ragas scores (Contextual Precision, Contextual Recall, Context Entities Recall, Answer Relevancy, Faithfulness) on goldens with context; it reads input, actual output, expected output and retrieval context, runs on the app's judge (`backend/judges/ragas_adapter.py`) with local embeddings, is opt-in (unticked by default) and stays unavailable, with the install command on its hover card, until `pip install ragas instructor "datasets<5"` (left out of requirements.txt because instructor forces an older openai; datasets 5 pulls huggingface_hub 2, which breaks transformers and DeepEval's click pin). It averages only the sub-scores ragas returned (ragas gives NaN when it cannot parse the judge's answer or a call times out) and names the missing ones in the reason; with none, the case is an error. `stats.summary_stats` also leaves NaN scores out. Each `MetricSpec` in
 `backend/metrics_catalog.py` holds the DeepEval metric builder, how to build an `LLMTestCase` from
 a case and a reply, the dataset, what it needs, a default threshold, a preset per environment
 (`ENVIRONMENTS`: Local Development, PR / Feature Branch, Staging / QA, Production; Bias, for

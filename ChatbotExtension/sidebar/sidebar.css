@@ -1100,7 +1100,6 @@ summary:hover { color: var(--accent); }
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
   font-size: 12px;
   line-height: 1.4;
-  pointer-events: none;
 }
 .metric-tip[hidden] { display: none; }
 .metric-tip .tip-title { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
@@ -1139,7 +1138,8 @@ summary:hover { color: var(--accent); }
 }
 .metric-tip .tip-fields li.need .mark,
 .metric-tip .tip-fields li.need .state { color: var(--status-good, #2e9e74); font-weight: 600; }
-.metric-tip .tip-fields li.skip { color: var(--text-muted, #888); }
+.metric-tip .tip-fields li.skip,
+.metric-tip .tip-fields li.fixed { color: var(--text-muted, #888); }
 .metric-tip .tip-fields li.opt .mark,
 .metric-tip .tip-fields li.opt .state { color: var(--warn, #9a6a12); font-weight: 600; }
 .metric-tip .tip-rules { margin: 0; padding-left: 1.4em; }

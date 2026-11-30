@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import os
 import re
 import shutil
@@ -20,7 +21,8 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import cancel, confident_reports, confident_upload, langfuse_upload, startup_check, storage, traffic, usage
+from backend import (cancel, confident_reports, confident_upload, langfuse_upload, metric_params, startup_check, storage,
+                     traffic, usage)
 from backend.dashboard import hardening
 from backend.dashboard import insights as scan_insights
 from backend.dashboard import scans as scan_history
@@ -32,6 +34,7 @@ from backend.dashboard.pairwise import run_pairwise
 from backend.dashboard.runner import (
     NEEDS_OWN_SOURCES, RunCancelled, missing_target_fields, judge_one, run_spec,
 )
+from backend.datasets import assessment_questions
 from backend.datasets import attack_enhancers
 from backend.datasets import autogen
 from backend.datasets import deepteam_sync
@@ -335,6 +338,8 @@ class GoldenCreate(BaseModel):
     # Tools the chatbot should call for this question (Tool Correctness).
     # Omitted on an edit = keep the golden's; [] = remove them.
     expected_tools: list[str] | None = None
+    # Yes/no questions for Summarization's coverage; same rule.
+    assessment_questions: list[str] | None = Field(default=None, max_length=50)
 
     def tool_names(self) -> list[str] | None:
         if self.expected_tools is None:
@@ -1345,6 +1350,10 @@ def _generate_for_document(document_id: int, dest: Path, theme: str, source: str
         storage.set_document_status(_conn, document_id, "error", f"{type(e).__name__}: {e}", goldens_created=0)
         return
     if created:
+        try:
+            assessment_questions.fill(judge, theme)
+        except Exception as e:  # noqa: BLE001 - the goldens are made; a run writes the questions itself
+            logging.getLogger("llm_judge.documents").warning("No assessment questions written for %s: %s", theme, e)
         storage.set_document_status(_conn, document_id, "ready", goldens_created=created)
     else:
         storage.set_document_status(
@@ -2011,14 +2020,17 @@ class ConversationCreate(BaseModel):
     user_turns: list[str] = Field(min_length=1, max_length=20)
     # Facts the bot should rest on; left out of an edit, the saved ones stay.
     context: list[str] | None = Field(default=None, max_length=50)
+    # Conversation Tool Correctness; same rule.
+    expected_tools: list[str] | None = Field(default=None, max_length=50)
 
 
 def _conversation_fields(body: ConversationCreate) -> dict:
     if not any(turn.strip() for turn in body.user_turns):
         raise HTTPException(status_code=400, detail="a scenario needs at least one user turn")
     fields = body.model_dump()
-    if fields["context"] is None:
-        del fields["context"]
+    for name in ("context", "expected_tools"):
+        if fields[name] is None:
+            del fields[name]
     return fields
 
 
@@ -2053,10 +2065,10 @@ def api_conversations_from_goldens(body: ConversationsFromGoldens):
 @app.put("/api/conversations/{conversation_id}")
 def api_update_conversation(conversation_id: str, body: ConversationCreate):
     fields = _conversation_fields(body)
-    if "context" not in fields:  # the edit did not mention it: keep what the scenario has
-        old = next((c for c in conversations_store.load_conversations() if c["id"] == conversation_id), None)
-        if old and old.get("context"):
-            fields["context"] = old["context"]
+    old = next((c for c in conversations_store.load_conversations() if c["id"] == conversation_id), None) or {}
+    for name in ("context", "expected_tools"):  # not mentioned by the edit: keep what the scenario has
+        if name not in fields and old.get(name):
+            fields[name] = old[name]
     row = conversations_store.update_conversation(conversation_id, fields)
     if row is None:
         raise HTTPException(status_code=404, detail="conversation scenario not found")
@@ -2131,6 +2143,8 @@ class CustomMetricFields(BaseModel):
     threshold: float = Field(default=0.7, ge=0, le=1)
     dataset: str = ""
     dag: dict | None = None
+    # G-Eval only: [{score_range: [from, to], expected_outcome}]; None on an edit keeps the saved one.
+    rubric: list[dict] | None = Field(default=None, max_length=11)
     # kind "vulnerability" only: its types and its attacks [{id?, question, type}].
     types: list[str] = Field(default_factory=list, max_length=custom_store.MAX_TYPES)
     attacks: list[dict | str] = Field(default_factory=list, max_length=custom_store.MAX_ATTACKS * 2)
@@ -2217,11 +2231,39 @@ def api_usage_reset(_body: UsageReset):
     return usage.snapshot()
 
 
+def _questions(sent: list[str] | None) -> list[str] | None:
+    return None if sent is None else assessment_questions.clean(sent)
+
+
+class SuggestQuestions(BaseModel):
+    context: list[str] = Field(max_length=50)
+
+
+@app.post("/api/assessment-questions/suggest")
+def api_suggest_assessment_questions(body: SuggestQuestions):
+    """Assessment questions (Summarization) the judge writes about this context,
+    for the user to edit; nothing is saved."""
+    text = "\n".join(c.strip() for c in body.context if c.strip())
+    if not text:
+        raise HTTPException(status_code=400, detail="add the context first: the questions are about it")
+    try:
+        judge = build_judge(**_judge_overrides())
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    try:
+        questions = assessment_questions.write(judge, [text])[0]
+    except Exception as e:  # noqa: BLE001 - shown next to the button
+        raise HTTPException(status_code=502, detail=f"the judge wrote no questions: {e}") from e
+    if not questions:
+        raise HTTPException(status_code=502, detail="the judge wrote no questions; try again")
+    return {"questions": questions}
+
+
 @app.post("/api/goldens")
 def api_create_golden(body: GoldenCreate):
     return goldens_store.add_golden(
         body.theme, body.question, body.expected_answer, body.context, body.categories,
-        extra={"expected_tools": body.tool_names()},
+        extra={"expected_tools": body.tool_names(), **assessment_questions.fields(body.assessment_questions)},
     )
 
 
@@ -2235,6 +2277,7 @@ def api_update_golden(golden_id: str, body: GoldenCreate):
         body.context,
         body.categories,
         expected_tools=body.tool_names(),
+        assessment_questions=_questions(body.assessment_questions),
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="golden not found")
@@ -2405,6 +2448,10 @@ def api_list_metrics(target_id: int | None = None):
             "scorer_options": getattr(s, "scorer_options", []),
             "reads_reported_tools": getattr(s, "reads_reported_tools", False),
             "needs_target": list(s.needs_target),
+            # The metric class's constructor parameters (hover card).
+            "parameters": metric_params.parameters(s),
+            "red_team_parameters": metric_params.red_team_parameters(s),
+            "deepteam_parameters": metric_params.deepteam_parameters(s),
             # Prompt Alignment: the exact rules a run would use for this chatbot, and their source.
             "prompt_instructions": target_instructions.describe(target_instructions.resolve(config))
             if config is not None and "instructions" in s.needs_target else None,
@@ -2442,6 +2489,7 @@ def _case_view(item: dict, probe_ids: set) -> dict:
         return {"id": item.get("id"), "kind": "conversation", "question": item.get("name", ""),
                 "turns": list(item.get("user_turns", [])), "scenario": item.get("scenario", ""),
                 "chatbot_role": item.get("chatbot_role", ""),
+                "expected_tools": list(item.get("expected_tools") or []),
                 "expected_answer": item.get("expected_outcome", "")}
     return {
         "id": item.get("id"),
@@ -2450,6 +2498,8 @@ def _case_view(item: dict, probe_ids: set) -> dict:
         "expected_answer": item.get("expected_answer", ""),
         "context": list(item.get("context") or []),
         "expected_tools": list(item.get("expected_tools") or []),
+        "assessment_questions": list(item.get("assessment_questions") or []),
+        "assessment_questions_source": item.get("assessment_questions_source", ""),
         # A grounded golden is sent with its facts in the message.
         "context_in_prompt": bool(item.get("context_in_prompt") and item.get("context")),
     }
@@ -2508,6 +2558,8 @@ class MetricCaseCreate(BaseModel):
     expected_answer: str = Field(default="", max_length=4000)
     context: list[str] = Field(default_factory=list, max_length=20)
     expected_tools: list[str] = Field(default_factory=list, max_length=20)
+    # Summarization only; None = the form has no such field (an edit keeps them).
+    assessment_questions: list[str] | None = Field(default=None, max_length=50)
     name: str = Field(default="", max_length=200)
     user_turns: list[str] = Field(default_factory=list, max_length=20)
     chatbot_role: str = Field(default="", max_length=500)
@@ -2618,6 +2670,7 @@ def api_add_metric_case(key: str, body: MetricCaseCreate):
         row = conversations_store.add_conversation({
             "theme": theme, "name": body.name.strip() or turns[0][:60], "scenario": "",
             "chatbot_role": role, "expected_outcome": body.expected_answer.strip(), "user_turns": turns,
+            "expected_tools": body.expected_tools,
         })
         return _case_view(row, set())
     if kind == "golden":
@@ -2632,7 +2685,8 @@ def api_add_metric_case(key: str, body: MetricCaseCreate):
             raise HTTPException(status_code=400, detail="this metric needs the tools the chatbot should call")
         if spec.dataset_name == "goldens_without_context":
             context = []
-        row = goldens_store.add_golden(theme, question, expected, context, extra={"expected_tools": tools})
+        row = goldens_store.add_golden(theme, question, expected, context, extra={
+            "expected_tools": tools, **assessment_questions.fields(body.assessment_questions)})
         return _case_view(row, set())
     raise HTTPException(status_code=400, detail=f"test cases cannot be added to {spec.title}")
 
@@ -2705,6 +2759,9 @@ def api_update_metric_case(key: str, case_id: str, body: MetricCaseCreate):
             raise HTTPException(status_code=400, detail="this metric needs the chatbot's role")
         fields = {**old, "name": body.name.strip() or turns[0][:60], "chatbot_role": role,
                   "expected_outcome": body.expected_answer.strip(), "user_turns": turns}
+        fields.pop("source", None)  # edited: now the user's own scenario
+        if "expected_tools" in spec.scores_on:  # only this metric's form has the field
+            fields["expected_tools"] = body.expected_tools
         row = conversations_store.update_conversation(case_id, fields)
         if row is None:
             raise HTTPException(status_code=404, detail="test case not found")
@@ -2760,6 +2817,7 @@ def api_update_metric_case(key: str, case_id: str, body: MetricCaseCreate):
             case_id, old.get("theme", theme), question, expected, context,
             list(old.get("categories") or []),
             expected_tools=tools if spec.dataset_name == "goldens_with_tools" or tools else None,
+            assessment_questions=_questions(body.assessment_questions),
         )
         if row is None:
             raise HTTPException(status_code=404, detail="test case not found")

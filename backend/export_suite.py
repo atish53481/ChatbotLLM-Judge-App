@@ -99,6 +99,12 @@ def _metric_entry(spec, threshold: float, target_config: dict) -> tuple[dict | N
     if spec.criteria:
         entry.update(kind="geval", criteria=spec.criteria, params=list(spec.scores_on),
                      evaluation_steps=list(spec.evaluation_steps))
+        if spec.group == "custom":
+            from backend.datasets import custom_metrics
+
+            rubric = (custom_metrics.get_metric(spec.key) or {}).get("rubric")
+            if rubric:
+                entry["rubric"] = rubric
         return entry, None
     return None, "has no exportable definition"
 
@@ -231,6 +237,7 @@ import pytest
 from deepeval import assert_test
 from deepeval import metrics as dm
 from deepeval.metrics.dag import dag_from_dict
+from deepeval.metrics.g_eval import Rubric
 from deepeval.models import LocalModel
 from deepeval.test_case import LLMTestCase, SingleTurnParams
 
@@ -256,7 +263,9 @@ def build_metric(entry):
     common = {"threshold": entry["threshold"], "model": judge(), "async_mode": False}
     if entry["kind"] == "geval":
         params = [SingleTurnParams(p) for p in entry["params"]]
-        return dm.GEval(name=entry["title"], criteria=entry["criteria"],
+        rubric = [Rubric(score_range=tuple(r["score_range"]), expected_outcome=r["expected_outcome"])
+                  for r in entry.get("rubric") or []] or None
+        return dm.GEval(name=entry["title"], criteria=entry["criteria"], rubric=rubric,
                         evaluation_steps=entry.get("evaluation_steps") or None, evaluation_params=params, **common)
     if entry["kind"] == "dag":
         return dm.DAGMetric(name=entry["title"], dag=dag_from_dict(entry["dag"]), strict_mode=entry["strict"],

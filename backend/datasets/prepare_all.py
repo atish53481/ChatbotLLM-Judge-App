@@ -47,6 +47,7 @@ from typing import Sequence
 
 from backend import cancel
 from backend.cancel import RunCancelled
+from backend.datasets import assessment_questions
 from backend.datasets import autogen
 from backend.datasets import conversations as conversations_store
 from backend.datasets import goldens as goldens_store
@@ -223,12 +224,19 @@ def write_tool_goldens(judge, theme: str, tools: list[dict], persona: str = "",
                 if not (reply.tools_called or []):
                     continue
             goldens_store.add_golden(theme, question, expected, extra={"expected_tools": wanted},
-                                     source=TOOL_GOLDEN_SOURCE, status=None)
+                                     source=TOOL_GOLDEN_SOURCE)
             added += 1
             for n in wanted:
                 if gaps[n] > 0:
                     gaps[n] -= 1
     return added
+
+
+def _scenario_text(scenario: dict) -> str:
+    lines = [scenario["name"], scenario.get("scenario", ""), *(scenario.get("context") or []),
+             *(f"User: {turn}" for turn in scenario["user_turns"]),
+             f"Expected outcome: {scenario['expected_outcome']}" if scenario.get("expected_outcome") else ""]
+    return _clip("\n".join(line for line in lines if line), 1500)
 
 
 def write_unverified_context_goldens(judge, theme: str, material: str, n: int) -> int:
@@ -509,7 +517,8 @@ def _goldens_step(b: _Build) -> None:
 def _save_scenarios(b: _Build, written: list[dict]) -> list[dict]:
     """Saves the scenarios the theme still lacks (up to its gap); returns the saved rows."""
     gap = _scenario_gap(b.theme)
-    return [conversations_store.add_conversation({**s, "theme": b.theme}) for s in written[:gap]]
+    return [conversations_store.add_conversation({**s, "theme": b.theme, "source": conversations_store.AUTO_SOURCE})
+            for s in written[:gap]]
 
 
 def _scenarios_step(b: _Build) -> None:
@@ -615,11 +624,14 @@ def _context_step(b: _Build, queue_document, known_documents) -> None:
             b.report("context", "skipped", f"Already has {have} Context goldens.")
             return
 
-        # If we have conversation scenarios, create Context goldens from them
-        scenarios = conversations_store.load_conversations(theme=b.theme)
+        # Scenarios the user added say what the chatbot should know. The ones this
+        # or an earlier build wrote do not: they were made up from the same nothing.
+        scenarios = [c for c in conversations_store.load_conversations(theme=b.theme)
+                     if c.get("source") != conversations_store.AUTO_SOURCE]
         if scenarios:
             b.report("context", "running", f"Creating Context goldens from {len(scenarios)} conversation scenarios")
-            material = b.material() or b.reference() or "No material available."
+            material = f"{b.material()}\n\nConversation scenarios its team wrote:\n" + "\n\n".join(
+                _scenario_text(c) for c in scenarios[:MAX_DOCUMENTS * 2])
             added = write_unverified_context_goldens(b.judge, b.theme, material, CASES_MIN)
             if added:
                 b.report("context", "done", f"{added} Context goldens created from conversation scenarios.")
@@ -752,6 +764,16 @@ def build_testdata(target_row: dict, *, theme: str, judge, client, queue_documen
                                             f"{len(finished)} documents" + (f" ({'; '.join(bad)})" if bad else "") + ".")
             else:
                 b.fail("context", "No Context goldens were made: " + ("; ".join(bad) or "the documents had none."))
+
+    # Summarization's questions for the Context goldens that have none yet.
+    try:
+        assessment_questions.fill(b.judge, b.theme)
+    except RunCancelled:
+        raise
+    except BudgetSpent:
+        pass  # a run has the judge write them instead
+    except Exception as e:  # noqa: BLE001 - the goldens themselves are fine
+        b.errors.append(f"assessment questions: {type(e).__name__}: {e}")
 
     typed_tools = {str(t.get("name", "")).strip() for t in config.get("available_tools") or [] if isinstance(t, dict)}
     typed_persona = str(config.get("persona") or "").strip()

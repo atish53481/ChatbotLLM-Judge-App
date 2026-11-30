@@ -113,3 +113,23 @@ def test_summary_stats_ignores_nan():
     stats = summary_stats([0.8, float("nan"), None])
     assert stats["n"] == 1 and stats["mean"] == 0.8
     assert summary_stats([float("nan")]) is None
+
+
+def test_a_broken_dependency_disables_only_ragas(client, monkeypatch):
+    """A half-installed langchain_core dependency (uuid_utils, 2026-11-30) made the
+    adapter's import fail, and with it the whole metrics list."""
+    import sys
+
+    import backend.judges
+
+    monkeypatch.delattr(backend.judges, "ragas_adapter", raising=False)
+    monkeypatch.delitem(sys.modules, "backend.judges.ragas_adapter")
+    monkeypatch.setitem(sys.modules, "langchain_core.embeddings", None)  # import raises ImportError
+
+    response = client.get("/api/metrics")
+
+    assert response.status_code == 200
+    rows = {m["key"]: m for m in response.json()}
+    assert "langchain_core.embeddings" in rows["ragas"]["unavailable"]
+    assert "run-backend.bat" in rows["ragas"]["unavailable"]
+    assert rows["faithfulness"]["cases_available"] > 0

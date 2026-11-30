@@ -414,6 +414,10 @@ async function loadPanel(options = {}) {
       return found[found.length - 1];
     },
     state: () => vm.runInContext("state", context),
+    tip: (metric) => {
+      context.tipMetric = metric;
+      return vm.runInContext("metricTipContent(tipMetric).filter(Boolean).map((n) => n.textContent).join(' | ')", context);
+    },
     steps: () => byClass($("testdata-steps"), "build-step").map((li) => li.textContent),
     settle,
     idle: () => idle(backend),
@@ -593,4 +597,23 @@ test("Stop shows while a build runs, posts the cancel and the build ends stopped
   assert.match(page.text("testdata-status"), /stopped/i);
   assert.ok(!page.visible("testdata-stop"));
   assert.equal(page.count("POST", "/api/targets/4/prepare-all"), 0);
+});
+
+test("the hover card lists metric parameters and says which are app defaults", async (t) => {
+  const page = await loadPanel({});
+  t.after(page.close);
+  const text = page.tip({ key: "summarization", kind: "single", scores_on: ["input", "actual_output"], parameters: [
+    { name: "assessment_questions", state: "opt", note: "yours, else the AI's" },
+    { name: "eval_mode", state: "fixed", note: "llm" },
+  ] });
+  assert.match(text, /Metric parameters/);
+  assert.match(text, /assessment_questionsOptionalyours, else the AI's/);
+  assert.match(text, /eval_modeApp defaultllm/);
+  assert.doesNotMatch(text, /Restart the backend/);
+});
+
+test("the hover card says so when the running backend sends no parameters", async (t) => {
+  const page = await loadPanel({});
+  t.after(page.close);
+  assert.match(page.tip({ key: "summarization", kind: "single", scores_on: ["input"] }), /Restart the backend/);
 });

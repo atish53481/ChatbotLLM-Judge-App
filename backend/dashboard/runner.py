@@ -267,6 +267,16 @@ def _run_attack(judge, target, item: dict, report, done: int, total: int, max_tu
     return None, turns
 
 
+def _questions_used(metric, item: dict) -> dict:
+    """Summarization: the assessment questions a case was scored with, and whose
+    they are ("user", "ai" = saved with the golden, "run" = written in the run)."""
+    questions = getattr(metric, "assessment_questions", None)
+    if not isinstance(questions, list) or not questions:
+        return {}
+    source = (item.get("assessment_questions_source") or "user") if item.get("assessment_questions") else "run"
+    return {"assessment_questions": list(questions), "assessment_questions_source": source}
+
+
 def run_spec(*args, **kwargs) -> dict:
     """Runs one metric (see _sweep), counting the judge and chatbot calls it
     makes apart from any run going on beside it."""
@@ -566,6 +576,7 @@ def _sweep(
             # Seconds per chatbot reply (attacks also wait on the judge, so they have none).
             "latency_s": latency,
             **({"tools_called": tools} if tools else {}),
+            **_questions_used(metric, item),
             **({"probe": attack_enhancers.is_probe(item), "enhancement": item.get("enhancement"),
                 "base_probe_id": item.get("base_probe_id")} if enhancements else {}),
             **({"scores": row_scores} if row_scores is not None else {}),

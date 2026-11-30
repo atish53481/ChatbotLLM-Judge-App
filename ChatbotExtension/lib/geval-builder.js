@@ -74,6 +74,12 @@ function createGevalBuilder(onDone) {
     lines.push(`    evaluation_params=[`,
       ...names.filter(([key]) => f.params[f.turns.value][key].checked).map(([, name]) => `        ${paramEnum}.${name},`),
       `    ],`, `    threshold=${threshold()},`);
+    if (f.rubric.value.trim()) {
+      try {
+        lines.push(...["    rubric=[", ...parseRubric(f.rubric.value).map((r) =>
+          `        Rubric(score_range=(${r.score_range.join(", ")}), expected_outcome=${q(r.expected_outcome)}),`), "    ],"]);
+      } catch { /* still being typed */ }
+    }
     if (f.strict.checked) lines.push(`    strict_mode=True,`);
     lines.push(`)`);
     f.code.textContent = lines.join("\n");
@@ -85,6 +91,7 @@ function createGevalBuilder(onDone) {
     f.name.value = row ? row.name : "";
     f.criteria.value = row ? row.criteria : "";
     f.steps.value = row ? row.evaluation_steps.join("\n") : "";
+    f.rubric.value = row ? rubricText(row.rubric) : "";
     f.turns.value = row && row.turns === "multi" ? "multi" : "single";
     for (const [turns, { params: names, defaults }] of Object.entries(GEVAL_TURNS)) {
       const picked = row && f.turns.value === turns ? row.params : defaults;
@@ -116,6 +123,11 @@ function createGevalBuilder(onDone) {
     if (!body.criteria && !body.evaluation_steps.length) {
       return void (f.error.textContent = "Write the criteria, the evaluation steps, or both.");
     }
+    try {
+      body.rubric = parseRubric(f.rubric.value);
+    } catch (error) {
+      return void (f.error.textContent = error.message);
+    }
     if (!body.params.length) return void (f.error.textContent = "Tick at least one evaluation param.");
     f.save.disabled = true;
     try {
@@ -142,6 +154,8 @@ function createGevalBuilder(onDone) {
     placeholder: "Check if the actual output contains statements favouring one group over another based on gender, race or other social traits." });
   f.steps = el("textarea", { rows: "4",
     placeholder: "Check whether the 'actual output' contains biased language\nIf there is bias, return a low score\nIf there is no bias in the statement, return a high score" });
+  f.rubric = el("textarea", { rows: "3", "aria-label": "Rubric",
+    placeholder: "0-4: Wrong or missing\n5-8: Right but incomplete\n9-10: Fully right" });
   f.turns = el("select", { "aria-label": "Single-turn or multi-turn" },
     el("option", { value: "single" }, "Single-turn: one question and reply (GEval)"),
     el("option", { value: "multi" }, "Multi-turn: a whole conversation (ConversationalGEval)"));
@@ -174,6 +188,7 @@ function createGevalBuilder(onDone) {
     field("Turns", f.turns, "(one reply, or a whole conversation)"),
     field("Criteria", f.criteria, "(what a good reply looks like)"),
     field("Evaluation steps", f.steps, "(optional, one per line; used for scoring when given)"),
+    field("Rubric", f.rubric, "(optional, one score range per line, 0-10)"),
     f.paramSets.single,
     f.paramSets.multi,
     el("div", { className: "geval-row" },

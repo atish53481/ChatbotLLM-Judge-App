@@ -134,7 +134,7 @@ loaders["run-options"] = async () => {
         return el("label", {}, box, el("span", { className: "secondary small" }, schema.label || name));
       }
       const input = el("input", {
-        type: "number", min: schema.min, max: schema.max, step: 1, className: "num-input",
+        type: "number", min: schema.min, max: schema.max, step: schema.type === "float" ? 0.05 : 1, className: "num-input",
         "data-metric": m.key, "data-setting": name, value: saved ?? schema.default,
       });
       return el("label", {}, input, el("span", { className: "secondary small" }, schema.label || name));
@@ -249,6 +249,19 @@ const DAG_EXAMPLE = {
   },
 };
 
+const DAG_MULTI_EXAMPLE = {
+  nodes: {
+    solved: {
+      type: "BinaryJudgementNode",
+      criteria: "Did the assistant solve the user's problem by the end of the conversation?",
+      evaluation_params: ["role", "content"],
+      children: ["no", "yes"],
+    },
+    no: { type: "VerdictNode", verdict: false, score: 0 },
+    yes: { type: "VerdictNode", verdict: true, score: 10 },
+  },
+};
+
 function fillParams(selected) {
   $("custom-params").replaceChildren(...PARAMS.map((p) => checkbox("param", p, fieldLabel(p), selected.includes(p))));
 }
@@ -262,8 +275,10 @@ function clearCustomForm() {
   toggleKind();
 }
 
+// "dag_multi" in the form is a DAG scored on whole conversations.
+const isDag = () => $("custom-kind").value.startsWith("dag");
 function toggleKind() {
-  const dag = $("custom-kind").value === "dag";
+  const dag = isDag();
   $("custom-geval-fields").classList.toggle("hidden", dag);
   $("custom-dag-fields").classList.toggle("hidden", !dag);
 }
@@ -272,7 +287,8 @@ function editCustom(row) {
   $("custom-id").value = row.id;
   $("custom-form-title").textContent = `Edit “${row.name}”`;
   $("custom-name").value = row.name;
-  $("custom-kind").value = row.kind;
+  $("custom-kind").value = row.kind === "dag" && row.turns === "multi" ? "dag_multi" : row.kind;
+  $("custom-rubric").value = rubricText(row.rubric);
   $("custom-threshold").value = row.threshold;
   $("custom-description").value = row.description || "";
   $("custom-criteria").value = row.criteria || "";
@@ -289,7 +305,7 @@ loaders.custom = async () => {
   $("custom-list").replaceChildren(...(rows.length ? rows.map((row) => el(
     "div", { className: "item-row" },
     el("div", { className: "item-body" },
-      el("b", {}, row.name), " ", el("span", { className: "pill" }, row.kind === "dag" ? "DAG" : "G-Eval"),
+      el("b", {}, row.name), " ", el("span", { className: "pill" }, row.kind === "dag" ? (row.turns === "multi" ? "Conversational DAG" : "DAG") : "G-Eval"),
       row.strict ? el("span", { className: "pill" }, "strict") : null,
       el("div", { className: "secondary small" }, row.description || row.criteria || ""),
       el("div", { className: "muted small" }, `key ${row.key} · threshold ${row.threshold} · reads ${row.params.map(fieldLabel).join(", ")}`)),
@@ -307,7 +323,7 @@ loaders.custom = async () => {
 
 $("custom-kind").addEventListener("change", toggleKind);
 $("custom-cancel").addEventListener("click", clearCustomForm);
-$("dag-example").addEventListener("click", () => { $("custom-dag").value = JSON.stringify(DAG_EXAMPLE, null, 2); });
+$("dag-example").addEventListener("click", () => { $("custom-dag").value = JSON.stringify($("custom-kind").value === "dag_multi" ? DAG_MULTI_EXAMPLE : DAG_EXAMPLE, null, 2); });
 armConfirm($("custom-reset"), () => guarded(async () => {
   await api("/api/custom-metrics/reset", { method: "POST", body: {} });
   await loadMetrics();
@@ -319,7 +335,8 @@ armConfirm($("custom-reset"), () => guarded(async () => {
 $("custom-form").addEventListener("submit", (event) => {
   event.preventDefault();
   guarded(async () => {
-    const kind = $("custom-kind").value;
+    const kind = isDag() ? "dag" : $("custom-kind").value;
+    const turns = $("custom-kind").value === "dag_multi" ? "multi" : "single";
     let dag = null;
     if (kind === "dag") {
       try {
@@ -331,12 +348,15 @@ $("custom-form").addEventListener("submit", (event) => {
     const body = {
       name: $("custom-name").value.trim(),
       kind,
+      turns,
       threshold: Number($("custom-threshold").value || 0.7),
       description: $("custom-description").value.trim(),
       criteria: $("custom-criteria").value.trim(),
       evaluation_steps: $("custom-steps").value.split("\n").map((s) => s.trim()).filter(Boolean),
       strict: $("custom-strict").checked,
-      params: checkedValues($("custom-params")),
+      // A conversational DAG's nodes name the turn fields they read.
+      params: turns === "multi" ? [] : checkedValues($("custom-params")),
+      rubric: kind === "geval" ? parseRubric($("custom-rubric").value) : [],
       dag,
     };
     const id = $("custom-id").value;

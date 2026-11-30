@@ -83,22 +83,27 @@ def check_dag_safety(dag: dict) -> None:
     for node_id, node in (dag.get("nodes") or {}).items():
         if not isinstance(node, dict):
             raise ValueError(f"invalid DAG: node {node_id!r} is not an object")
-        child = node.get("child")
-        if isinstance(child, dict):
-            if child.get("type") == "metric":
-                raise ValueError("invalid DAG: 'metric' children are not allowed; use a G-Eval child or a node")
-            if "model" in child:
-                raise ValueError("invalid DAG: a child may not set its own model (the judge scores everything)")
-        if "model" in node:
-            raise ValueError("invalid DAG: a node may not set its own model (the judge scores everything)")
+        # Anywhere in the node: DeepEval releases differ in the key that holds it ("child", "then").
+        todo = [node]
+        while todo:
+            part = todo.pop()
+            if isinstance(part, list):
+                todo.extend(part)
+            elif isinstance(part, dict):
+                if part.get("type") == "metric" or "metric_class" in part:
+                    raise ValueError("invalid DAG: 'metric' children are not allowed; use a G-Eval child or a node")
+                if "model" in part:
+                    raise ValueError("invalid DAG: a child or node may not set its own model "
+                                     "(the judge scores everything)")
+                todo.extend(part.values())
 
 
-def _validate_dag(dag) -> None:
+def _validate_dag(dag, multiturn: bool = False) -> None:
     from deepeval.metrics.dag import dag_from_dict
 
     check_dag_safety(dag)
     try:
-        dag_from_dict(dag)
+        dag_from_dict(dag, multiturn=multiturn)
     except Exception as e:  # noqa: BLE001 - DeepEval raises ValueError, KeyError, TypeError
         raise ValueError(f"invalid DAG: {e}") from e
 
@@ -176,8 +181,6 @@ def clean(fields: dict) -> dict:
     turns = fields.get("turns") or "single"
     if turns not in TURNS:
         raise ValueError(f"turns must be one of: {', '.join(TURNS)}")
-    if turns == "multi" and kind != "geval":
-        raise ValueError("a DAG metric is single-turn only")
     allowed = MULTI_PARAMS if turns == "multi" else PARAMS
     params = list(fields.get("params") or (["content", "role"] if turns == "multi" else ["input", "actual_output"]))
     if not params or any(p not in allowed for p in params):
@@ -204,7 +207,8 @@ def clean(fields: dict) -> dict:
     if kind == "dag":
         if not isinstance(dag, dict):
             raise ValueError("a DAG metric needs a DAG: {\"nodes\": {...}}")
-        _validate_dag(dag)
+        _validate_dag(dag, multiturn=turns == "multi")
+    rubric = _clean_rubric(fields.get("rubric")) if kind == "geval" else []
     return {
         "name": name[:80],
         "kind": kind,
@@ -217,7 +221,31 @@ def clean(fields: dict) -> dict:
         "threshold": threshold,
         "dataset": dataset,
         "dag": dag if kind == "dag" else None,
+        **({"rubric": rubric} if rubric else {}),
     }
+
+
+def _clean_rubric(rubric) -> list[dict]:
+    """DeepEval G-Eval rubric: [{score_range: [from, to], expected_outcome}], whole
+    numbers 0-10, no overlaps; lowest range first."""
+    rows = []
+    for item in rubric or []:
+        score_range = item.get("score_range") if isinstance(item, dict) else None
+        outcome = str(item.get("expected_outcome") or "").strip() if isinstance(item, dict) else ""
+        if (not isinstance(score_range, (list, tuple)) or len(score_range) != 2
+                or any(isinstance(v, bool) or not isinstance(v, int) for v in score_range)):
+            raise ValueError("each rubric line needs two whole numbers, e.g. 0-4: Wrong")
+        start, end = score_range
+        if not 0 <= start <= end <= 10:
+            raise ValueError("a rubric range goes from 0 to 10, lowest number first")
+        if not outcome:
+            raise ValueError(f"rubric range {start}-{end} needs an expected outcome")
+        rows.append({"score_range": [start, end], "expected_outcome": outcome[:500]})
+    rows.sort(key=lambda r: r["score_range"])
+    for a, b in zip(rows, rows[1:]):
+        if a["score_range"][1] >= b["score_range"][0]:
+            raise ValueError("rubric ranges must not overlap")
+    return rows
 
 
 def _unique_key(name: str, taken: set[str]) -> str:
@@ -247,6 +275,9 @@ def update_metric(metric_id: str, fields: dict) -> dict | None:
         rows = _read_all()
         for i, row in enumerate(rows):
             if row["id"] == metric_id:
+                # A form without a rubric field (None) keeps the saved one.
+                if fields.get("rubric") is None and row.get("rubric") and clean_row["kind"] == "geval":
+                    clean_row["rubric"] = row["rubric"]
                 rows[i] = {"id": metric_id, "key": row["key"], **clean_row}
                 _write_all(rows)
                 return rows[i]

@@ -203,6 +203,30 @@ def delete_generated_for(
         return len(rows) - len(remaining)
 
 
+def _update_questions(row: dict, context: list[str], questions: list[str] | None) -> None:
+    """update_golden's assessment questions; row still has its old context."""
+    unchanged = questions is None or questions == row.get("assessment_questions")
+    if unchanged and not (row.get("assessment_questions_source") == "ai" and context != row.get("context")):
+        return
+    row.pop("assessment_questions", None)
+    row.pop("assessment_questions_source", None)
+    if questions and not unchanged:
+        row.update(assessment_questions=questions, assessment_questions_source="user")
+
+
+def set_ai_questions(golden_id: str, context: list[str], questions: list[str]) -> bool:
+    """Saves questions the AI wrote about this context, unless the golden got some,
+    or another context, meanwhile. True when saved."""
+    with _LOCK:
+        rows = _read_all()
+        for row in rows:
+            if row["id"] == golden_id and not row.get("assessment_questions") and row.get("context") == context:
+                row.update(assessment_questions=questions, assessment_questions_source="ai")
+                _write_all(rows)
+                return True
+        return False
+
+
 def update_golden(
     golden_id: str,
     theme: str,
@@ -211,13 +235,17 @@ def update_golden(
     context: list[str] | None = None,
     categories: list[str] | None = None,
     expected_tools: list[str] | None = None,
+    assessment_questions: list[str] | None = None,
 ) -> dict | None:
     """Replaces one row's fields in place, keeping its id. None when unknown.
-    expected_tools (Tool Correctness): None keeps the row's, [] removes them."""
+    expected_tools (Tool Correctness) and assessment_questions (Summarization):
+    None keeps the row's, [] removes them. Questions the AI wrote stay the AI's
+    until they are changed, and are dropped when the context they are about changes."""
     with _LOCK:
         rows = _read_all()
         for row in rows:
             if row["id"] == golden_id:
+                _update_questions(row, context or [], assessment_questions)
                 row.update({
                     "theme": theme,
                     "question": question,

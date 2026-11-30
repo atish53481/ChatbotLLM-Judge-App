@@ -49,6 +49,11 @@ def load_conversations(theme: str | None = None) -> list[dict]:
     return [r for r in rows if r["theme"] == theme]
 
 
+# Scenarios the app wrote (Build all test data, or built from goldens). One the
+# user edits becomes theirs: the edit does not send this.
+AUTO_SOURCE = "auto"
+
+
 def _clean(fields: dict) -> dict:
     row = {
         "theme": fields["theme"],
@@ -58,10 +63,16 @@ def _clean(fields: dict) -> dict:
         "expected_outcome": fields.get("expected_outcome", "").strip(),
         "user_turns": [t.strip() for t in fields["user_turns"] if t.strip()],
     }
+    if fields.get("source") == AUTO_SOURCE or fields.get("generated_from"):
+        row["source"] = AUTO_SOURCE
     # Optional source passages for the Turn RAG metrics when the bot returns none.
     context = [str(c).strip() for c in fields.get("context") or [] if str(c).strip()]
     if context:
         row["context"] = context
+    # Conversation Tool Correctness: tool names, "name@2" = in the 2nd reply.
+    tools = [str(t).strip() for t in fields.get("expected_tools") or [] if str(t).strip()]
+    if tools:
+        row["expected_tools"] = tools
     return row
 
 

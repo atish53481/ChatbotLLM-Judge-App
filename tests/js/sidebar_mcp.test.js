@@ -510,7 +510,8 @@ test("saving an MCP server asks to build test data for every metric; Yes follows
   assert.equal(created.body.name, "Files");
   assert.deepEqual(created.body.config.env, { TOKEN: "s3cret" });
   assert.deepEqual(page.last("POST", "/api/targets/10/prepare-goldens").body, { help_url: "", generate: false });
-  assert.equal(page.$("add-target").open, false);
+  assert.equal(page.$("add-target").open, true, "the form stays open on the saved server");
+  assert.equal(page.text("target-form-summary"), "Edit MCP server");
   assert.equal(page.$("target-select").value, "10");
   assert.equal(page.$("target-select").children[0].textContent, "Files (MCP)");
   assert.equal(page.text("target-theme"), "MCP server · Golden set: files");
@@ -636,8 +637,9 @@ test("editing an MCP server fills its form; *** keeps a saved secret and hidden 
   assert.deepEqual(page.backend.targets[0].config.env, { API_KEY: "real-key", MODE: "fast" });
   assert.equal(page.count("POST", "/api/targets/3/prepare-goldens"), 0, "an edit asks nothing");
   assert.ok(!page.visible("testdata"));
-  assert.ok(page.visible("target-kind"), "the form is back to Add");
-  assert.equal(page.text("target-form-summary"), "Add a chatbot or MCP server");
+  assert.ok(!page.visible("target-kind"), "the form stays open on the saved server");
+  assert.equal(page.text("target-form-summary"), "Edit MCP server");
+  assert.equal(page.$("mcp-persona").value, "Docs helper");
 });
 
 test("choosing MCP server drops a pasted cURL's update of a saved chatbot", async (t) => {

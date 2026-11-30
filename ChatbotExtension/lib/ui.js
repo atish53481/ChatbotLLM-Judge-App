@@ -227,6 +227,19 @@ function withUserThresholds(metrics, thresholds) {
   return metrics.map((m) => ({ ...m, threshold: thresholdFor(m, thresholds) }));
 }
 
+// G-Eval rubric as text, one range per line ("0-4: Wrong"), and back.
+function rubricText(rubric) {
+  return (rubric || []).map((r) => `${r.score_range[0]}-${r.score_range[1]}: ${r.expected_outcome}`).join("\n");
+}
+
+function parseRubric(text) {
+  return text.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
+    const match = /^(\d+)\s*(?:-\s*(\d+))?\s*:\s*(.+)$/.exec(line);
+    if (!match) throw new Error(`Rubric line not understood: “${line}”. Write it as 0-4: Wrong`);
+    return { score_range: [Number(match[1]), Number(match[2] ?? match[1])], expected_outcome: match[3].trim() };
+  });
+}
+
 function thresholdFor(metric, thresholds) {
   const value = thresholds && thresholds[metric.key];
   return typeof value === "number" ? value : metric.threshold;
@@ -1007,6 +1020,7 @@ function caseAsText(metric, row, direction, threshold) {
   ];
   if (row.expected_output) lines.push(`Expected result: ${row.expected_output}`);
   if (row.context && row.context.length) lines.push(`Context:\n- ${row.context.join("\n- ")}`);
+  if (row.assessment_questions && row.assessment_questions.length) lines.push(`Assessment questions:\n- ${row.assessment_questions.join("\n- ")}`);
   lines.push(`Why: ${row.reason || "No reason given."}`);
   return lines.join("\n");
 }
