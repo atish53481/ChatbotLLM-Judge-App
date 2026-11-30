@@ -217,7 +217,7 @@ def test_parameters_match_the_real_metric_class(monkeypatch, spec):
     extra = {"denied_tools": "x"} if spec.key == "tool_permission" else {}
     cls = type(spec.build_metric(judge_module.build_judge(), 0.5, **extra))
     cls = next(c for c in cls.__mro__ if not c.__module__.startswith("backend.")) if spec.key in (
-        "summarization", "ragas") else cls
+        "summarization", "ragas", "prompt_alignment") else cls
     real = {n: p for n, p in inspect.signature(cls.__init__).parameters.items()
             if n not in ("self", "args", "kwargs")}
     listed = {p["name"]: p["state"] for p in metric_params.parameters(spec)}

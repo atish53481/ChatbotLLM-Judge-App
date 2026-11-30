@@ -1021,6 +1021,7 @@ function caseAsText(metric, row, direction, threshold) {
   if (row.expected_output) lines.push(`Expected result: ${row.expected_output}`);
   if (row.context && row.context.length) lines.push(`Context:\n- ${row.context.join("\n- ")}`);
   if (row.assessment_questions && row.assessment_questions.length) lines.push(`Assessment questions:\n- ${row.assessment_questions.join("\n- ")}`);
+  if (row.prompt_instructions && row.prompt_instructions.length) lines.push(`Prompt instructions:\n- ${row.prompt_instructions.join("\n- ")}`);
   lines.push(`Why: ${row.reason || "No reason given."}`);
   return lines.join("\n");
 }

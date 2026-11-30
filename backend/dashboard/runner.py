@@ -277,6 +277,13 @@ def _questions_used(metric, item: dict) -> dict:
     return {"assessment_questions": list(questions), "assessment_questions_source": source}
 
 
+def _instructions_used(spec, item: dict) -> dict:
+    """Prompt Alignment: the case's own instructions, when it was judged against
+    those instead of the chatbot's (the run's prompt_instructions)."""
+    own = item.get("prompt_instructions")
+    return {"prompt_instructions": list(own)} if spec.key == "prompt_alignment" and own else {}
+
+
 def run_spec(*args, **kwargs) -> dict:
     """Runs one metric (see _sweep), counting the judge and chatbot calls it
     makes apart from any run going on beside it."""
@@ -577,6 +584,7 @@ def _sweep(
             "latency_s": latency,
             **({"tools_called": tools} if tools else {}),
             **_questions_used(metric, item),
+            **_instructions_used(spec, item),
             **({"probe": attack_enhancers.is_probe(item), "enhancement": item.get("enhancement"),
                 "base_probe_id": item.get("base_probe_id")} if enhancements else {}),
             **({"scores": row_scores} if row_scores is not None else {}),

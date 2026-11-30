@@ -414,6 +414,15 @@ async function loadPanel(options = {}) {
       return found[found.length - 1];
     },
     state: () => vm.runInContext("state", context),
+    metricRow: (metric) => {
+      context.tipMetric = metric;
+      return vm.runInContext(`(() => {
+        const row = el("label", {}, el("input", { type: "checkbox" }), el("span", { className: "threshold-title" }, "M"));
+        attachMetricTip(row, tipMetric);
+        return row;
+      })()`, context);
+    },
+    tipOpen: () => vm.runInContext("Boolean(metricTipNode && !metricTipNode.hidden)", context),
     tip: (metric) => {
       context.tipMetric = metric;
       return vm.runInContext("metricTipContent(tipMetric).filter(Boolean).map((n) => n.textContent).join(' | ')", context);
@@ -616,4 +625,15 @@ test("the hover card says so when the running backend sends no parameters", asyn
   const page = await loadPanel({});
   t.after(page.close);
   assert.match(page.tip({ key: "summarization", kind: "single", scores_on: ["input"] }), /Restart the backend/);
+});
+
+test("pressing a button in a metric's row never opens the hover card", async (t) => {
+  const page = await loadPanel({});
+  t.after(page.close);
+  const row = page.metricRow({ key: "m", title: "M", kind: "single", scores_on: ["input"] });
+  assert.ok(!row.listeners.focusin, "a card opening on mouse press swallows the click");
+  const tick = row.querySelector("input");
+  tick.matches = () => false; // focused with the mouse
+  await tick.fire("focus");
+  assert.equal(page.tipOpen(), false);
 });

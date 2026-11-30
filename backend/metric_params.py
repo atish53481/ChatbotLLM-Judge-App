@@ -56,7 +56,8 @@ _OWN: dict[str, tuple] = {
     "turn_relevancy": (_WINDOW, ("template_class", "fixed", "not set: DeepEval's own prompts")),
     "conversation_completeness": (_WINDOW,),
     "ragas": (("embeddings", "opt", "the app's local sentence-transformers model"),),
-    "prompt_alignment": (("prompt_instructions", "need", "the chatbot's rules, listed below"),),
+    "prompt_alignment": (("prompt_instructions", "need", "the test case's own (Test cases > Add / Edit), else "
+                          "the chatbot's rules listed below"),),
     "task_completion": (("task", "opt", "not set: read from the question"),),
     "tool_correctness": (
         ("available_tools", "opt", _TOOLS_AVAILABLE + ", when the judge_selection setting is on"),

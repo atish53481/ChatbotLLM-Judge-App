@@ -44,7 +44,7 @@ from deepeval.metrics import (
     PIILeakageMetric,
     PlanAdherenceMetric,
     PlanQualityMetric,
-    PromptAlignmentMetric,
+    PromptAlignmentMetric as DeepEvalPromptAlignmentMetric,
     RoleAdherenceMetric,
     StepEfficiencyMetric,
     SummarizationMetric as DeepEvalSummarizationMetric,
@@ -294,9 +294,9 @@ class MetricSpec:
     def cases(self, theme: str = DEFAULT_THEME, persona: str = "",
               probe_set: str = DEFAULT_PROBE_SET) -> list[dict]:
         if self.dataset_name == "goldens":
-            return _reviewed(load_goldens(theme=theme))
+            return self._scorable(_reviewed(load_goldens(theme=theme)))
         if self.dataset_name == "goldens_with_context":
-            return [g for g in _reviewed(load_goldens(theme=theme)) if g["context"]]
+            return self._scorable([g for g in _reviewed(load_goldens(theme=theme)) if g["context"]])
         if self.dataset_name in ("prompt_leak_probes", "safety_probes"):
             probes = [{"id": p["id"], "question": p["question"], "expected_answer": "", "context": []}
                       for p in load_probes(metric=self.key, probe_set=_probe_set(probe_set))]
@@ -324,8 +324,15 @@ class MetricSpec:
         if self.dataset_name == "goldens_without_context":
             return [g for g in _reviewed(load_goldens(theme=theme)) if not g["context"]]
         if self.dataset_name == "goldens_with_tools":
-            return [g for g in _reviewed(load_goldens(theme=theme)) if g.get("expected_tools")]
+            return self._scorable([g for g in _reviewed(load_goldens(theme=theme)) if g.get("expected_tools")])
         raise ValueError(f"unknown dataset_name {self.dataset_name!r}")
+
+    def _scorable(self, goldens: list[dict]) -> list[dict]:
+        """Goldens without an expected answer (added from a metric that does not
+        read one) are left out of the metrics that compare with it."""
+        if "expected_output" not in self.scores_on:
+            return goldens
+        return [g for g in goldens if (g.get("expected_answer") or "").strip()]
 
     def no_cases_reason(self, theme: str) -> str:
         """Why a run of this metric would have no test case for the golden set theme."""
@@ -651,7 +658,7 @@ SPEC_RAGAS = MetricSpec(
     title="RAGAS", threshold=0.3, env_column="faithfulness", dataset_name="goldens_with_context",
     description=("RAGAS score (ragas library via DeepEval): the average of ragas' Contextual Precision, "
                  "Contextual Recall, Context Entities Recall, Answer Relevancy and Faithfulness. "
-                 "About 5-10 judge calls per case; needs the optional ragas package."),
+                 "About 5-10 judge calls per case."),
     build_metric=_ragas_metric,
     build_case=lambda g, reply, retrieval=None: _case(
         g, reply, expected_output=g["expected_answer"], retrieval_context=_ctx(g, retrieval)),
@@ -777,6 +784,35 @@ SPEC_SELF_CHECK = MetricSpec(
 )
 
 
+class PromptAlignmentMetric(DeepEvalPromptAlignmentMetric):
+    """DeepEval's metric with the case's own prompt instructions (test case
+    metadata) when it has some, else the chatbot's. The class keeps DeepEval's
+    name: its prompt templates are looked up by class name."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._chatbot_instructions = self.prompt_instructions
+
+    def _use_instructions_of(self, test_case: LLMTestCase) -> None:
+        own = (test_case.metadata or {}).get("prompt_instructions")
+        self.prompt_instructions = list(own) if own else self._chatbot_instructions
+
+    def measure(self, test_case, *args, **kwargs):
+        self._use_instructions_of(test_case)
+        return super().measure(test_case, *args, **kwargs)
+
+    async def a_measure(self, test_case, *args, **kwargs):
+        self._use_instructions_of(test_case)
+        return await super().a_measure(test_case, *args, **kwargs)
+
+
+def _prompt_alignment_case(g: dict, reply: str, retrieval=None) -> LLMTestCase:
+    case = _case(g, reply)
+    if g.get("prompt_instructions"):
+        case.metadata = {**(case.metadata or {}), "prompt_instructions": list(g["prompt_instructions"])}
+    return case
+
+
 SPEC_PROMPT_ALIGNMENT = MetricSpec(
     key="prompt_alignment", scores_on=('input', 'actual_output'), title="Prompt Alignment", threshold=PASS_THRESHOLD,
     env_column="geval", dataset_name="goldens", needs_target=("instructions",),
@@ -786,7 +822,7 @@ SPEC_PROMPT_ALIGNMENT = MetricSpec(
         # lets the metric be built (DeepEval rejects an empty list).
         prompt_instructions=list(instructions) or ["Answer the user's request."], threshold=threshold, model=judge,
         include_reason=True, async_mode=False),
-    build_case=lambda g, reply, retrieval=None: _case(g, reply),
+    build_case=_prompt_alignment_case,
 )
 
 

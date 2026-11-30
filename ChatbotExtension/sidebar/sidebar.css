@@ -610,7 +610,8 @@ summary {
 }
 
 .threshold-row .case-button {
-  padding: 1px 6px;
+  min-height: 24px;
+  padding: 2px 8px;
   font-size: 11px;
 }
 
@@ -625,10 +626,12 @@ summary {
 }
 
 .case-panel {
-  margin: 2px 0 8px 26px;
-  padding: 8px 10px;
+  min-width: 0;
+  margin: 2px 0 10px;
+  padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
+  scroll-margin: 8px;
 }
 
 .case-panel .error {
@@ -636,16 +639,18 @@ summary {
 }
 
 .case-list {
-  max-height: 260px;
+  max-height: 420px;
   overflow-y: auto;
   margin: 4px 0 0;
   padding-left: 18px;
 }
 
 .case-list > li {
-  margin-bottom: 6px;
+  padding: 6px 4px 6px 0;
   overflow-wrap: anywhere;
 }
+.case-list > li + li { border-top: 1px solid var(--border); }
+.case-list > li.case-new .case-question { color: var(--status-good, #2e9e74); font-weight: 600; }
 
 .case-head {
   display: flex;
@@ -709,20 +714,39 @@ summary {
 .case-form {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
+  min-width: 0;
 }
+
+.case-form p { margin: 0; }
+.case-form p:empty { display: none; }
+.case-form-title { font-size: 13px; font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.case-form-actions { gap: 8px; margin: 0; }
+.case-saved { margin: 0 0 6px; color: var(--status-good, #2e9e74); }
+.case-required { color: var(--status-critical); }
 
 .case-field {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
+  min-width: 0;
 }
 
 .case-field textarea,
 .case-field input {
   width: 100%;
+  min-width: 0;
   box-sizing: border-box;
+  font: inherit;
 }
+.case-field textarea { resize: vertical; }
+.case-field.invalid textarea,
+.case-field.invalid input { border-color: var(--status-critical); }
+
+.case-help { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+.case-help .prompt-instructions { align-self: stretch; margin: 0; font-size: 12px; }
+.case-settings { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.case-settings legend { padding: 0 4px; font-size: 11px; color: var(--text-secondary); }
 
 .threshold-env-row {
   margin-top: 4px;

@@ -50,9 +50,19 @@ export default function App() {
           history: messages.filter((m) => m.role !== "system"),
         }),
       });
+      if (!res.ok) {
+        const errorText = await res.text();
+        throw new Error(`HTTP ${res.status}: ${errorText}`);
+      }
       const data = await res.json();
-      setMode(data.mode);
-      setMessages([...next, { role: "assistant", content: data.reply }]);
+      if (data.session_ended) {
+        // New session: drop the old conversation from the screen and from the
+        // history sent with later messages.
+        setMessages([{ role: "assistant", content: data.reply }]);
+        return;
+      }
+      setMode(data.mode || "live");
+      setMessages([...next, { role: "assistant", content: data.reply || data.error || "Sorry, I couldn't process that." }]);
     } catch (e) {
       setMessages([...next, { role: "assistant", content: `Error: ${e.message}` }]);
     } finally {

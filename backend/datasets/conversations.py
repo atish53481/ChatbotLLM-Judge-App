@@ -41,6 +41,12 @@ def _write_all(rows: list[dict]) -> None:
         raise
 
 
+def shipped_themes() -> set[str]:
+    """The themes reset_to_defaults() puts back on every panel load."""
+    with open(DEFAULT_CONVERSATIONS_PATH, "r", encoding="utf-8") as f:
+        return {row["theme"] for row in json.load(f)}
+
+
 def load_conversations(theme: str | None = None) -> list[dict]:
     with _LOCK:
         rows = _read_all()

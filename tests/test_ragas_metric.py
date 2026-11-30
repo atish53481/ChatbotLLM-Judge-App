@@ -1,6 +1,8 @@
 """DeepEval's RAGAS metric (https://deepeval.com/docs/metrics-ragas), offline:
 no ragas package, no judge tokens."""
 import importlib.util
+import re
+from pathlib import Path
 
 import pytest
 
@@ -43,6 +45,14 @@ def test_ragas_is_unavailable_without_the_package(monkeypatch):
                         lambda name, *a: None if name == "ragas" else real(name, *a))
     reason = mc.get_spec("ragas").applies({}, [])
     assert reason and 'pip install ragas instructor "datasets<5"' in reason and "Missing: ragas" in reason
+
+
+def test_ragas_is_installed_with_the_app():
+    """Left out of requirements.txt, a rebuilt .venv silently lost RAGAS."""
+    lines = (Path(__file__).parent.parent / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    for name in ragas_adapter.RAGAS_PACKAGES:
+        assert any(re.match(rf"{name}\b", line) for line in lines), f"{name} is not in requirements.txt"
+    assert any(re.match(r"datasets\b.*<5", line) for line in lines)
 
 
 def test_ragas_is_available_when_installed(monkeypatch):

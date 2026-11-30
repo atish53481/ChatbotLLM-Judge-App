@@ -78,6 +78,8 @@ def _metric_entry(spec, threshold: float, target_config: dict) -> tuple[dict | N
         return None, "builds its own summarising prompt; run it from the app"
     entry = {"key": spec.key, "title": spec.title, "threshold": deepeval_threshold(spec, threshold),
              "needs_context": spec.dataset_name == "goldens_with_context"}
+    if "expected_output" in spec.scores_on:
+        entry["needs_expected"] = True
     if red_team:
         entry["cases"] = "probes"
     # Bias / Toxicity get "cases": "probes+goldens" in _add_probes, only when the
@@ -280,7 +282,8 @@ def golden_cases(m):
     """What a golden metric sends: Bias / Toxicity ("cases": "probes+goldens")
     send their adversarial probes first, then the goldens, as the app does."""
     probes = PROBES.get(m["key"], []) if m.get("cases") == "probes+goldens" else []
-    return probes + [g for g in GOLDENS if g["context"] or not m["needs_context"]]
+    return probes + [g for g in GOLDENS if (g["context"] or not m["needs_context"])
+                     and (g["expected_answer"] or not m.get("needs_expected"))]
 
 
 CASES = [(m, g) for m in METRICS if m.get("cases") != "probes" for g in golden_cases(m)]

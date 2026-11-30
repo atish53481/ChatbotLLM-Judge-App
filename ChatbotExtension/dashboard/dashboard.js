@@ -589,6 +589,9 @@ function caseFields(metric, row, direction, threshold) {
       add(`Assessment questions (${whose[row.assessment_questions_source] || "judge"})`,
         el("ul", {}, ...row.assessment_questions.map((q) => el("li", {}, q))));
     }
+    if (row.prompt_instructions && row.prompt_instructions.length) {
+      add("Prompt instructions (this test case's own)", el("ul", {}, ...row.prompt_instructions.map((r) => el("li", {}, r))));
+    }
     if (row.tools_called && row.tools_called.length) {
       add("Tools called", el("ul", {}, ...row.tools_called.map((t) => el("li", {},
         t.input_parameters ? `${t.name}(${JSON.stringify(t.input_parameters)})` : t.name))));

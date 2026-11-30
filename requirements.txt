@@ -24,3 +24,9 @@ chromadb>=0.5
 tiktoken>=0.7
 rouge-score>=0.1.2
 nltk>=3.9
+# RAGAS metric (backend/judges/ragas_adapter.py). instructor is imported by ragas; older
+# ones held openai back. datasets 5 pulls huggingface_hub 2, which breaks transformers
+# and DeepEval's click pin.
+ragas>=0.4.4,<0.5
+instructor>=1.18,<2
+datasets>=4.8,<5

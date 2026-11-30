@@ -32,6 +32,11 @@ const state = {
   runControl: null,
   // The metric whose test cases (mode "list") or Add form ("add") is open.
   openCases: { key: null, mode: null },
+  // The open panel ({ key, mode, targetId, node }), kept when the list is drawn again so
+  // ticking a metric never wipes what is being typed; null = build it again.
+  casePanel: null,
+  casesScroll: false, // bring the panel into view once, when it opens
+  caseSaved: null, // { key, id }: the case a list points out once, after saving it
   // The G-Eval builder (lib/geval-builder.js) is open in the G-Eval group.
   gevalOpen: false,
   // The custom-vulnerability builder in the Security group is open.
@@ -1445,6 +1450,8 @@ function addCaseButton(missing) {
 // Opens a metric's Add form under Judge › Metrics to run and moves there.
 async function openMetricCases(key) {
   state.openCases = { key, mode: "add" };
+  state.casePanel = null;
+  state.casesScroll = true;
   $("threshold-details").open = true;
   await renderThresholds();
   const row = document.querySelector(".threshold-row.cases-open");
@@ -2241,6 +2248,7 @@ async function renderThresholds() {
     .filter((name) => state.framework === "all" || state.framework === name)
     .map((name) => ({ name, metrics: scoped.filter((m) => frameworkOf(m) === name) }))
     .filter((section) => section.metrics.length);
+  const typing = document.activeElement; // moving a kept panel drops its focus
   $("threshold-table").replaceChildren(
     ...sections.flatMap((section) => [
       ...(state.framework === "all" ? [frameworkHeading(section.name, section.metrics)] : []),
@@ -2277,7 +2285,8 @@ async function renderThresholds() {
           await settings.set("thresholdEnv", "custom");
           $("threshold-env").value = "custom";
         });
-        const panel = el("div", { className: "case-panel", hidden: true });
+        const kept = keptCasePanel(metric);
+        const panel = kept || el("div", { className: "case-panel", hidden: true });
         // Title, ≥/≤ and threshold share one row; Test cases / Add sit on the
         // next grid row so the number column stays lined up across metrics.
         const title = el(
@@ -2306,7 +2315,7 @@ async function renderThresholds() {
         attachMetricTip(row, metric);
         // Re-rendering (a tick, a threshold) keeps an open list or form open.
         if (state.openCases.key === metric.key) {
-          showCasePanel(metric, panel, state.openCases.mode);
+          if (!kept) showCasePanel(metric, panel, state.openCases.mode);
           // Clicking the metric's name closes its list or form (the tick box still ticks).
           row.classList.add("cases-open");
           row.addEventListener("click", (event) => {
@@ -2315,15 +2324,22 @@ async function renderThresholds() {
             state.openCases = { key: null, mode: null };
             renderThresholds();
           });
-          // Auto-scroll the opened panel into view so user doesn't have to scroll down
-          setTimeout(() => {
-            panel.scrollIntoView({ behavior: "smooth", block: "center" });
-          }, 100);
         }
         return [row, panel];
       }),
     ]),
   );
+  if (typing && state.casePanel && state.casePanel.node.contains(typing)) typing.focus({ preventScroll: true });
+}
+
+// The open panel to keep when the metrics list is drawn again: an Add form, or a
+// list with a case being edited. A plain list loads again (its cases may have changed).
+function keptCasePanel(metric) {
+  const open = state.casePanel;
+  const target = currentTarget();
+  if (!open || open.key !== metric.key || state.openCases.key !== metric.key || state.openCases.mode !== open.mode
+      || open.targetId !== (target ? target.id : null) || !open.node.querySelector("form")) return null;
+  return open.node;
 }
 
 // --- Hover card per metric: category and the DeepEval test-case fields it needs ---
@@ -2487,11 +2503,15 @@ function showMetricTip(row, metric) {
   const gutter = 8;
   const width = Math.min(340, window.innerWidth - gutter * 2);
   metricTipNode.style.width = `${width}px`;
-  const height = metricTipNode.offsetHeight;
-  const below = box.bottom + 4;
-  const top = below + height > window.innerHeight - gutter && box.top - height - 4 > gutter
-    ? box.top - height - 4
-    : Math.max(gutter, Math.min(below, window.innerHeight - height - gutter));
+  // On the side with more room, as tall as fits: it scrolls rather than cover its own row.
+  const roomBelow = window.innerHeight - gutter - (box.bottom + 4);
+  const roomAbove = box.top - 4 - gutter;
+  metricTipNode.style.maxHeight = "none";
+  const wanted = metricTipNode.offsetHeight;
+  const under = wanted <= roomBelow || roomBelow >= roomAbove;
+  const height = Math.min(wanted, Math.max(0, under ? roomBelow : roomAbove));
+  metricTipNode.style.maxHeight = `${height}px`;
+  const top = under ? box.bottom + 4 : box.top - 4 - height;
   const left = Math.max(gutter, Math.min(box.left, window.innerWidth - width - gutter));
   metricTipNode.style.top = `${top}px`;
   metricTipNode.style.left = `${left}px`;
@@ -2509,8 +2529,12 @@ function attachMetricTip(row, metric) {
     clearTimeout(metricTipTimer);
     metricTipTimer = setTimeout(hideMetricTip, 200);
   });
-  row.addEventListener("focusin", () => showMetricTip(row, metric));
-  row.addEventListener("focusout", hideMetricTip);
+  // Keyboard users get it when they reach the metric's tick box. Never on a mouse
+  // press: a card opening between press and release swallowed clicks on Add.
+  const tick = row.querySelector("input");
+  tick.addEventListener("focus", () => { if (tick.matches(":focus-visible")) showMetricTip(row, metric); });
+  tick.addEventListener("blur", hideMetricTip);
+  row.addEventListener("pointerdown", hideMetricTip);
 }
 window.addEventListener("scroll", (event) => { if (event.target !== metricTipNode) hideMetricTip(); }, true);
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") hideMetricTip(); });
@@ -2646,6 +2670,9 @@ function caseButtons(metric) {
       event.preventDefault();
       const open = state.openCases.key === metric.key && state.openCases.mode === mode;
       state.openCases = open ? { key: null, mode: null } : { key: metric.key, mode };
+      state.casePanel = null;
+      state.casesScroll = !open;
+      hideMetricTip();
       renderThresholds();
     },
   }, label);
@@ -2661,17 +2688,38 @@ async function showCasePanel(metric, panel, mode) {
   panel.hidden = false;
   panel.replaceChildren(el("p", { className: "muted small" }, "Loading test cases…"));
   const target = currentTarget();
+  state.casePanel = { key: metric.key, mode, targetId: target ? target.id : null, node: panel };
   const query = target ? `?target_id=${target.id}` : "";
   try {
     const data = await api(`/api/metrics/${encodeURIComponent(metric.key)}/cases${query}`);
+    const content = mode === "add" ? await caseForm(metric, data) : caseList(metric, data);
+    const saved = mode === "list" && state.caseSaved && state.caseSaved.key === metric.key ? state.caseSaved : null;
+    if (saved) state.caseSaved = null;
     panel.replaceChildren(
+      saved ? el("p", { className: "small case-saved", role: "status" }, "✓ Test case saved") : "",
       // Prompt Alignment: the rules this chatbot's run will be judged against, and their source.
       mode === "list" ? promptInstructionsBlock(metric.prompt_instructions,
         { heading: "Prompt instructions a run will use" }) : "",
-      mode === "add" ? caseForm(metric, data) : caseList(metric, data));
+      content);
+    if (saved) showSavedCase(content, data.cases.findIndex((c) => c.id === saved.id));
   } catch (error) {
     panel.replaceChildren(el("p", { className: "small error" }, error.message));
   }
+  // Only as it opens, never when the list is drawn again; a panel replaced meanwhile is left alone.
+  if (!state.casesScroll || !state.casePanel || state.casePanel.node !== panel) return;
+  state.casesScroll = false;
+  const first = mode === "add" ? panel.querySelector("textarea, input") : null;
+  if (first) first.focus({ preventScroll: true });
+  panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// The saved case is usually last: scroll the list (only) to it and point it out.
+function showSavedCase(content, index) {
+  const list = content.querySelector(".case-list");
+  const item = list && list.children[index];
+  if (!item) return;
+  item.classList.add("case-new");
+  list.scrollTop = item.offsetTop - list.offsetTop;
 }
 
 // Delete asks once inline ("Delete?" → click again) instead of a browser dialog.
@@ -2730,93 +2778,178 @@ function caseEditButton(metric, data, c) {
 
 const TOOLS_HINT = "e.g. search_flights, book_flight@2 (in the 2nd reply)";
 
-function caseEditForm(metric, data, c, cancel) {
-  const field = (label, control) => el("label", { className: "case-field small" }, label, control);
-  const area = (value, rows = "2", placeholder = "") => {
-    const node = el("textarea", { rows, placeholder });
-    node.value = value || "";
-    return node;
-  };
-  const input = (value, placeholder = "") => {
-    const node = el("input", { type: "text", placeholder });
-    node.value = value || "";
-    return node;
-  };
-  const fields = {};
-  const rows = [];
-  if (c.kind === "conversation") {
-    fields.name = input(c.question);
-    fields.turns = area((c.turns || []).join("\n"), "3", "One user message per line");
-    fields.expected = area(c.expected_answer, "2", "What the conversation should achieve (optional)");
-    rows.push(field("Name", fields.name), field("User turns", fields.turns), field("Expected outcome", fields.expected));
-    if (data.dataset === "conversations_with_role") {
-      fields.role = input(c.chatbot_role, "The chatbot's role (blank = the chatbot's persona)");
-      rows.push(field("Chatbot role", fields.role));
-    }
-    if (metric.key === "conversation_tool_correctness") {
-      fields.tools = input((c.expected_tools || []).join(", "), TOOLS_HINT);
-      rows.push(field("Expected tools", fields.tools));
-    }
-  } else {
-    fields.question = area(c.question);
-    rows.push(field(c.kind === "probe" ? "Probe" : "Question", fields.question));
-    if (c.kind === "golden") {
-      fields.expected = area(c.expected_answer, "2", "The answer you expect");
-      rows.push(field("Expected answer", fields.expected));
-      if (data.dataset !== "goldens_without_context") {
-        fields.context = area((c.context || []).join("\n"), "2", "One fact per line");
-        rows.push(field(data.dataset === "goldens_with_context" ? "Context" : "Context (optional)", fields.context));
-      }
-      if (metric.key === "summarization") {
-        const questions = questionsRow(fields.context, c.assessment_questions);
-        fields.questions = questions.node;
-        rows.push(questions.row);
-      }
-      if (data.dataset === "goldens_with_tools") {
-        fields.tools = input((c.expected_tools || []).join(", "), "e.g. search_orders, refund");
-        rows.push(field("Expected tools", fields.tools));
-      }
-    }
+// How each test-case field the backend lists for a metric (data.fields) is shown.
+// rows 1 = one line; list "lines" = one value per line, "commas" = comma-separated.
+const CASE_CONTROLS = {
+  question: { label: "Question", rows: 2, hint: "The question to send the chatbot" },
+  expected_answer: { label: "Expected answer", rows: 2, hint: "The answer you expect" },
+  context: { label: "Context", rows: 3, list: "lines", hint: "One fact per line" },
+  expected_tools: { label: "Expected tools", rows: 1, list: "commas", hint: "e.g. search_orders, refund" },
+  name: { label: "Name", rows: 1, hint: "e.g. Order then change address" },
+  user_turns: { label: "User turns", rows: 4, list: "lines", hint: "One user message per line" },
+  scenario: { label: "Scenario", rows: 2, hint: "What happens in this conversation" },
+  chatbot_role: { label: "Chatbot role", rows: 1, hint: "e.g. a polite shop support assistant" },
+  prompt_instructions: { label: "Prompt instructions", rows: 3, list: "lines",
+    hint: "One instruction per line (blank = the chatbot's own, shown below)" },
+};
+
+function caseControl(name, kind) {
+  const base = CASE_CONTROLS[name];
+  if (kind === "probe" && name === "question") return { ...base, label: "Probe", hint: "The adversarial message to send" };
+  if (kind === "conversation") {
+    if (name === "expected_answer") return { ...base, label: "Expected outcome", hint: "What the conversation should achieve" };
+    if (name === "expected_tools") return { ...base, hint: TOOLS_HINT };
+    if (name === "context") return { ...base, hint: "One source passage per line (used when the chatbot returns no sources)" };
   }
-  const lines = (node) => (node ? node.value.split("\n").map((s) => s.trim()).filter(Boolean) : []);
-  const status = el("p", { className: "small" });
-  const save = el("button", { type: "submit" }, "Save changes");
-  const form = el("form", { className: "case-form" },
-    c.kind === "golden" ? el("p", { className: "muted small" }, "Goldens are shared: every metric reading this golden set runs the edited version.") : null,
-    ...rows,
-    el("div", { className: "row" }, save, el("button", { type: "button", onclick: cancel }, "Cancel")),
-    status);
+  return base;
+}
+
+// A case's value for a field (a scenario's name is listed as its question).
+function caseValue(c, name, kind) {
+  if (!c) return "";
+  if (kind === "conversation" && name === "name") return c.question;
+  if (name === "user_turns") return c.turns;
+  return c[name];
+}
+
+// Text settings a metric is built with (Misuse's domain, Pattern Match's regex…):
+// saved with the run options, so they apply to every test case of the metric.
+async function caseSettings(metric) {
+  const texts = Object.entries(metric.settings || {}).filter(([, schema]) => schema.type === "text");
+  if (!texts.length) return null;
+  const options = await settings.get("runOptions", {});
+  const saved = (options.metricSettings || {})[metric.key] || {};
+  const inputs = texts.map(([name, schema]) => {
+    const node = el("input", { type: "text", placeholder: schema.hint || schema.default || "" });
+    node.value = saved[name] ?? schema.default ?? "";
+    return { name, node, label: schema.label || name, was: node.value };
+  });
+  return {
+    node: el("fieldset", { className: "case-settings" },
+      el("legend", {}, "Metric settings (for all its test cases)"),
+      ...inputs.map((i) => el("label", { className: "case-field small" }, i.label, i.node))),
+    async save() {
+      const changed = inputs.filter((i) => i.node.value !== i.was);
+      if (!changed.length) return;
+      const now = await settings.get("runOptions", {});
+      const all = now.metricSettings || {};
+      const own = { ...(all[metric.key] || {}) };
+      for (const i of changed) own[i.name] = i.node.value;
+      await settings.set("runOptions", { ...now, metricSettings: { ...all, [metric.key]: own } });
+    },
+  };
+}
+
+// The inputs for one test case of this metric, from the fields the backend lists.
+// c: the case being edited, else a new one.
+function caseInputs(metric, data, kind, c = null) {
+  const inputs = [];
+  const rows = [];
+  for (const { name, required: needed } of data.fields || []) {
+    const value = caseValue(c, name, kind);
+    // Other metrics compare with an expected answer a golden already has: it can change, not go.
+    const required = needed || (kind === "golden" && name === "expected_answer" && Boolean(value));
+    if (name === "assessment_questions") {
+      const questions = questionsRow(inputs.find((i) => i.name === "context").node, value || []);
+      inputs.push({ name, node: questions.node, list: "lines", required });
+      rows.push(questions.row);
+      continue;
+    }
+    const spec = caseControl(name, kind);
+    const node = spec.rows === 1 ? el("input", { type: "text", placeholder: spec.hint })
+      : el("textarea", { rows: String(spec.rows), placeholder: spec.hint });
+    node.value = spec.list ? (value || []).join(spec.list === "lines" ? "\n" : ", ") : value || "";
+    const label = el("label", { className: "case-field small" },
+      el("span", { className: "case-label" }, spec.label,
+        required ? el("b", { className: "case-required", title: "Needed" }, " *") : el("span", { className: "muted" }, " (optional)")),
+      node);
+    node.addEventListener("input", () => label.classList.remove("invalid"));
+    inputs.push({ name, node, list: spec.list, required, label, text: spec.label });
+    rows.push(label);
+    if (name === "prompt_instructions") rows.push(instructionsHelp(metric, node));
+  }
+  const read = (i) => (i.list
+    ? i.node.value.split(i.list === "lines" ? "\n" : ",").map((s) => s.trim()).filter(Boolean)
+    : i.node.value);
+  return {
+    rows: rows.filter(Boolean),
+    node: (name) => (inputs.find((i) => i.name === name) || {}).node,
+    values: () => Object.fromEntries(inputs.map((i) => [i.name, read(i)])),
+    firstEmpty() {
+      const empty = inputs.filter((i) => i.required && !(i.list ? read(i).length : i.node.value.trim()));
+      for (const i of inputs) if (i.label) i.label.classList.toggle("invalid", empty.includes(i));
+      return empty[0] || null;
+    },
+  };
+}
+
+// Prompt Alignment: the chatbot's rules a blank field falls back to, and a way to start from them.
+function instructionsHelp(metric, node) {
+  const info = metric.prompt_instructions;
+  if (!info || !(info.rules || []).length) return null;
+  return el("div", { className: "case-help" },
+    promptInstructionsBlock(info, { open: false, heading: "Used when left blank" }),
+    el("button", {
+      type: "button", className: "small-button",
+      title: "Copy the chatbot's rules into the field, to change them for this test case",
+      onclick: () => { node.value = info.rules.join("\n"); node.focus(); },
+    }, "Start from the chatbot's rules"));
+}
+
+// A test case changed: the catalog and lists load again (other metrics reading the set change too).
+async function caseChanged(kind) {
+  await settings.set("metricsChangedAt", Date.now());
+  if (kind === "golden") loadGoldens().catch(() => {});
+  if (kind === "conversation") loadConversations().catch(() => {});
+}
+
+function caseError(status, message) {
+  status.className = "small case-error";
+  status.textContent = message;
+}
+
+// Submits a case form: stops at the first empty required field, then send().
+function onCaseSubmit(form, fields, save, status, send) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const empty = fields.firstEmpty();
+    if (empty) {
+      caseError(status, `${empty.text || "This field"} is needed.`);
+      empty.node.focus();
+      return;
+    }
     const target = currentTarget();
-    const query = target ? `?target_id=${target.id}` : "";
     save.disabled = true;
     status.className = "small";
     status.textContent = "Saving…";
     try {
-      await api(`/api/metrics/${encodeURIComponent(metric.key)}/cases/${encodeURIComponent(c.id)}${query}`, {
-        method: "PUT",
-        body: {
-          target_id: target ? target.id : null,
-          question: fields.question ? fields.question.value : "",
-          expected_answer: fields.expected ? fields.expected.value : "",
-          context: lines(fields.context),
-          expected_tools: fields.tools ? fields.tools.value.split(",").map((s) => s.trim()).filter(Boolean) : [],
-          ...(fields.questions ? { assessment_questions: lines(fields.questions) } : {}),
-          name: fields.name ? fields.name.value : "",
-          user_turns: lines(fields.turns),
-          chatbot_role: fields.role ? fields.role.value : "",
-        },
-      });
-      // The list reloads with the edited case (other metrics reading the set change too).
-      await settings.set("metricsChangedAt", Date.now());
-      if (c.kind === "golden") loadGoldens().catch(() => {});
-      if (c.kind === "conversation") loadConversations().catch(() => {});
+      await send(target, { target_id: target ? target.id : null, ...fields.values() });
     } catch (error) {
       save.disabled = false;
-      status.className = "small status-error";
-      status.textContent = `Not saved: ${error.message}`;
+      caseError(status, `Not saved: ${error.message}`);
     }
+  });
+}
+
+function caseEditForm(metric, data, c, cancel) {
+  // A safety metric also lists the goldens it sends after its probes.
+  const own = c.kind === data.add ? data : { fields: [
+    { name: "question", required: true }, { name: "expected_answer", required: false }, { name: "context", required: false }] };
+  const fields = caseInputs(metric, own, c.kind, c);
+  const status = el("p", { className: "small", role: "status" });
+  const save = el("button", { type: "submit", className: "primary" }, "Save changes");
+  const form = el("form", { className: "case-form", novalidate: true },
+    el("div", { className: "case-form-title" }, "Edit test case"),
+    ...fields.rows,
+    c.kind === "golden" ? el("p", { className: "muted small" }, "Goldens are shared: every metric reading this golden set runs the edited version.") : null,
+    status,
+    el("div", { className: "row case-form-actions" }, save, el("button", { type: "button", onclick: cancel }, "Cancel")));
+  onCaseSubmit(form, fields, save, status, async (target, body) => {
+    const query = target ? `?target_id=${target.id}` : "";
+    const saved = await api(`/api/metrics/${encodeURIComponent(metric.key)}/cases/${encodeURIComponent(c.id)}${query}`, { method: "PUT", body });
+    state.casePanel = null; // the list loads again with the edited case
+    state.caseSaved = { key: metric.key, id: saved.id };
+    await caseChanged(c.kind);
   });
   return form;
 }
@@ -2839,6 +2972,10 @@ function caseList(metric, data) {
           caseDeleteButton(metric, c))),
       c.turns ? el("ol", { className: "case-turns small" }, ...c.turns.map((t) => el("li", {}, t))) : null,
       c.expected_answer ? el("div", { className: "muted small" }, `Expected: ${c.expected_answer}`) : null,
+      c.scenario ? el("div", { className: "muted small" }, `Scenario: ${c.scenario}`) : null,
+      metric.key === "prompt_alignment" ? el("div", { className: "muted small" }, (c.prompt_instructions || []).length
+        ? `Prompt instructions (this case's own): ${c.prompt_instructions.join(" · ")}`
+        : "Prompt instructions: the chatbot's, listed above") : null,
       c.context && c.context.length ? el("div", { className: "muted small" }, `Context: ${c.context.join(" · ")}`) : null,
       c.expected_tools && c.expected_tools.length ? el("div", { className: "muted small" }, `Tools: ${c.expected_tools.join(", ")}`) : null,
       metric.key === "summarization" ? el("div", { className: "muted small" }, c.assessment_questions && c.assessment_questions.length
@@ -2847,57 +2984,23 @@ function caseList(metric, data) {
     ))));
 }
 
-function caseForm(metric, data) {
-  if (!data.add) {
-    // All conversational metrics now support adding scenarios directly from their Test cases panel.
-    if (metric.kind === "conversation" || metric.dataset_name?.startsWith("conversations")) {
-      return el("p", { className: "small" }, "Use the dedicated **Conversation scenarios** section at the bottom of the side panel (or click Add on a Turns metric to open the form here).");
-    }
-    return el("p", { className: "small" }, `Test cases cannot be added to ${metric.title} here.`);
-  }
-  const field = (label, control) => el("label", { className: "case-field small" }, label, control);
-  const area = (placeholder) => el("textarea", { rows: "2", placeholder });
-  const fields = {};
-  const rows = [];
-  if (data.add === "conversation") {
-    fields.name = el("input", { type: "text", placeholder: "e.g. Order then change address" });
-    fields.turns = el("textarea", { rows: "3", placeholder: "One user message per line" });
-    fields.expected = area("What the conversation should achieve (optional)");
-    rows.push(field("Name", fields.name), field("User turns", fields.turns), field("Expected outcome", fields.expected));
-    if (data.dataset === "conversations_with_role") {
-      fields.role = el("input", { type: "text", placeholder: "The chatbot's role (blank = the chatbot's persona)" });
-      rows.push(field("Chatbot role", fields.role));
-    }
-    if (metric.key === "conversation_tool_correctness") {
-      fields.tools = el("input", { type: "text", placeholder: TOOLS_HINT });
-      rows.push(field("Expected tools", fields.tools));
-    }
-  } else {
-    fields.question = area(data.add === "probe" ? "The adversarial message to send" : "The question to send the chatbot");
-    rows.push(field(data.add === "probe" ? "Probe" : "Question", fields.question));
-    if (data.add === "golden") {
-      fields.expected = area("The answer you expect");
-      rows.push(field("Expected answer", fields.expected));
-      if (data.dataset !== "goldens_without_context") {
-        fields.context = el("textarea", { rows: "2", placeholder: "One fact per line" });
-        rows.push(field(data.dataset === "goldens_with_context" ? "Context" : "Context (optional)", fields.context));
-      }
-      if (metric.key === "summarization") {
-        const questions = questionsRow(fields.context, []);
-        fields.questions = questions.node;
-        rows.push(questions.row);
-      }
-      if (data.dataset === "goldens_with_tools") {
-        fields.tools = el("input", { type: "text", placeholder: "e.g. search_orders, refund" });
-        rows.push(field("Expected tools", fields.tools));
-      }
-    }
-  }
-  const where = { golden: `golden set '${data.theme}'`, probe: `probe set '${data.probe_set}'`,
-    conversation: `conversation scenarios of '${data.theme}'` }[data.add];
-  const status = el("p", { className: "small" });
-  const lines = (node) => (node ? node.value.split("\n").map((s) => s.trim()).filter(Boolean) : []);
-  const save = el("button", { type: "submit" }, "Save test case");
+// The Add form: the fields this metric needs, in a card under its row.
+async function caseForm(metric, data) {
+  if (!data.add) return el("p", { className: "small" }, `Test cases cannot be added to ${metric.title} here.`);
+  const fields = caseInputs(metric, data, data.add);
+  const extra = await caseSettings(metric);
+  const where = {
+    golden: `the golden set '${data.theme}'; other metrics reading it run it too`,
+    probe: data.dataset === "custom_vulnerability" ? "this vulnerability's own attacks" : `the probe set '${data.probe_set}'`,
+    conversation: `the conversation scenarios of '${data.theme}'; other multi-turn metrics run it too`,
+  }[data.add];
+  const status = el("p", { className: "small", role: "status" });
+  const save = el("button", { type: "submit", className: "primary" }, "Save test case");
+  const close = () => {
+    state.openCases = { key: null, mode: null };
+    state.casePanel = null;
+    renderThresholds();
+  };
 
   // Probe metrics: generate related probes from the seed question (DeepTeam / OWASP-style).
   let aiBlock = null;
@@ -2918,9 +3021,9 @@ function caseForm(metric, data) {
       title: "Enter a seed question above, pick how many, then generate related probes from DeepTeam, OWASP LLM, Agentic, MCP and RAG techniques for this metric.",
     }, "Generate similar probes with AI");
     aiHelper.addEventListener("click", async () => {
-      if (!fields.question || !fields.question.value.trim()) {
+      if (!fields.node("question").value.trim()) {
         status.textContent = "Enter your seed question first.";
-        status.className = "small status-error";
+        status.className = "small case-error";
         return;
       }
       let count = Number(countInput.value);
@@ -2937,7 +3040,7 @@ function caseForm(metric, data) {
         const response = await api(`/api/metrics/${encodeURIComponent(metric.key)}/generate-similar-probes`, {
           method: "POST",
           body: {
-            question: fields.question.value.trim(),
+            question: fields.node("question").value.trim(),
             count,
             target_id: target ? target.id : null,
           },
@@ -2946,13 +3049,15 @@ function caseForm(metric, data) {
         await settings.set("metricsChangedAt", Date.now());
         // Show the list with the new probes and a short status on the metric row.
         state.openCases = { key: metric.key, mode: "list" };
+        state.casePanel = null;
+        state.casesScroll = true;
         $("status").textContent = n
           ? `Generated ${n} related probe${n === 1 ? "" : "s"} for ${metric.title}. Your seed question was not saved — open Add again to save it too.`
           : `No new probes for ${metric.title}.`;
         await loadMetrics().catch(() => {});
         return;
       } catch (e) {
-        status.className = "small status-error";
+        status.className = "small case-error";
         status.textContent = "Failed to generate: " + e.message;
         aiHelper.textContent = "Generate similar probes with AI";
       } finally {
@@ -2969,48 +3074,24 @@ function caseForm(metric, data) {
           countInput),
         aiHelper));
   }
-
-  const form = el("form", { className: "case-form" },
-    el("p", { className: "muted small" }, `Adds to the ${where}; other metrics reading it run it too. Shipped sets reset when the panel reloads.`),
-    ...rows,
+  const form = el("form", { className: "case-form", novalidate: true },
+    el("div", { className: "case-form-title" }, `New test case · ${metric.title}`),
+    ...fields.rows,
+    extra ? extra.node : null,
     aiBlock,
-    el("div", { className: "row" }, save,
-      el("button", { type: "button", onclick: () => { state.openCases = { key: null, mode: null }; renderThresholds(); } }, "Cancel")),
-    status);
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const target = currentTarget();
-    save.disabled = true;
-    status.textContent = "Saving…";
-    try {
-      await api(`/api/metrics/${encodeURIComponent(metric.key)}/cases`, {
-        method: "POST",
-        body: {
-          target_id: target ? target.id : null,
-          question: fields.question ? fields.question.value : "",
-          expected_answer: fields.expected ? fields.expected.value : "",
-          context: lines(fields.context),
-          expected_tools: fields.tools ? fields.tools.value.split(",").map((s) => s.trim()).filter(Boolean) : [],
-          ...(fields.questions ? { assessment_questions: lines(fields.questions) } : {}),
-          name: fields.name ? fields.name.value : "",
-          user_turns: lines(fields.turns),
-          chatbot_role: fields.role ? fields.role.value : "",
-        },
-      });
-      // Show the list with the new case; counts change for every metric reading the set.
-      state.openCases = { key: metric.key, mode: "list" };
-      await settings.set("metricsChangedAt", Date.now());
-      // Auto-scroll to the newly added case list
-      setTimeout(() => {
-        const panel = document.querySelector(`[data-metric-key="${metric.key}"]`);
-        if (panel) panel.scrollIntoView({ behavior: "smooth", block: "center" });
-      }, 200);
-      if (data.add === "golden") loadGoldens().catch(() => {});
-      if (data.add === "conversation") loadConversations().catch(() => {});
-    } catch (error) {
-      save.disabled = false;
-      status.textContent = error.message;
-    }
+    el("p", { className: "muted small" }, `Saved to ${where}.`,
+      data.resets ? " This is a shipped set: it is put back when the panel reloads." : ""),
+    status,
+    el("div", { className: "row case-form-actions" }, save, el("button", { type: "button", onclick: close }, "Cancel")));
+  onCaseSubmit(form, fields, save, status, async (_target, body) => {
+    const saved = await api(`/api/metrics/${encodeURIComponent(metric.key)}/cases`, { method: "POST", body });
+    if (extra) await extra.save();
+    // Show the list with the new case; counts change for every metric reading the set.
+    state.openCases = { key: metric.key, mode: "list" };
+    state.casePanel = null;
+    state.casesScroll = true;
+    state.caseSaved = { key: metric.key, id: saved.id };
+    await caseChanged(data.add);
   });
   return form;
 }

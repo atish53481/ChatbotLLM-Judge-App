@@ -118,6 +118,12 @@ def reset_to_defaults() -> int:
     return len(defaults)
 
 
+def shipped_themes() -> set[str]:
+    """The themes reset_to_defaults() puts back on every panel load."""
+    with open(DEFAULT_GOLDENS_PATH, "r", encoding="utf-8") as f:
+        return {row["theme"] for row in json.load(f)}
+
+
 STARTER_THEME = "generic"
 
 
@@ -236,10 +242,11 @@ def update_golden(
     categories: list[str] | None = None,
     expected_tools: list[str] | None = None,
     assessment_questions: list[str] | None = None,
+    prompt_instructions: list[str] | None = None,
 ) -> dict | None:
     """Replaces one row's fields in place, keeping its id. None when unknown.
-    expected_tools (Tool Correctness) and assessment_questions (Summarization):
-    None keeps the row's, [] removes them. Questions the AI wrote stay the AI's
+    expected_tools (Tool Correctness), assessment_questions (Summarization) and
+    prompt_instructions (Prompt Alignment): None keeps the row's, [] removes them. Questions the AI wrote stay the AI's
     until they are changed, and are dropped when the context they are about changes."""
     with _LOCK:
         rows = _read_all()
@@ -253,11 +260,12 @@ def update_golden(
                     "context": context or [],
                     "categories": categories or [],
                 })
-                if expected_tools is not None:
-                    if expected_tools:
-                        row["expected_tools"] = expected_tools
-                    else:
-                        row.pop("expected_tools", None)
+                for name, values in (("expected_tools", expected_tools),
+                                     ("prompt_instructions", prompt_instructions)):
+                    if values:
+                        row[name] = values
+                    elif values is not None:
+                        row.pop(name, None)
                 _write_all(rows)
                 return dict(row)
         return None

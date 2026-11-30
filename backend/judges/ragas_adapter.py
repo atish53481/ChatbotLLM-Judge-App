@@ -7,9 +7,9 @@ judge's call cap, retries, 90 s timeout, token counter and the Stop button.
 LocalEmbeddings uses the same local sentence-transformers model as document
 generation, so no OpenAI key is needed.
 
-ragas is optional: it is not in requirements.txt because its dependency
-`instructor` pins jiter<0.15, which forces openai back from the 3.4x line.
-missing_reason() says what to install; the metric is unavailable until then.
+ragas is in requirements.txt. If it is missing anyway (a .venv older than that,
+or a failed update), missing_reason() says what to install and only this metric
+is unavailable.
 """
 from __future__ import annotations
 
@@ -25,11 +25,9 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 RAGAS_PACKAGES = ("ragas", "instructor", "datasets")
 INSTALL_HINT = (
-    "Needs the optional ragas package: run "
-    "`.venv\\Scripts\\python -m pip install ragas instructor \"datasets<5\"` and restart the backend "
-    "(datasets 5 pulls huggingface_hub 2, which breaks transformers and DeepEval's click pin). "
-    "Note: instructor (required by ragas) caps jiter<0.15, so pip moves openai back to an "
-    "older 3.x release; update-packages.bat then keeps it there."
+    "The ragas package is not installed: close everything that uses .venv (the ShopEasy chatbot "
+    "too) and start run-backend.bat again, which installs it, or run "
+    "`.venv\\Scripts\\python -m pip install ragas instructor \"datasets<5\"` and restart the backend."
 )
 # The five ragas scores RagasMetric averages (its score_breakdown keys).
 COMBINES = (
