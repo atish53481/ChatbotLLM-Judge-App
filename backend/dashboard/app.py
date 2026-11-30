@@ -2483,12 +2483,91 @@ def _case_add_kind(spec) -> str | None:
     return None
 
 
+MAX_INSTRUCTIONS = 20
+
+
+def _case_fields(spec, persona: str = "") -> list[dict]:
+    """The fields of a test case this metric reads or stores, as the side panel's
+    Add / Edit form shows them: [{name, required}]. Names are MetricCaseCreate's."""
+    kind, dataset, scores = _case_add_kind(spec), spec.dataset_name, set(spec.scores_on)
+    if kind is None:
+        return []
+    if kind == "probe":
+        return [{"name": "question", "required": True}]
+    if kind == "conversation":
+        rows = [("name", False), ("user_turns", True),
+                ("scenario", "scenario" in scores),
+                ("expected_answer", "expected_outcome" in scores)]
+        if dataset == "conversations_with_role" or "chatbot_role" in scores:
+            rows.append(("chatbot_role", not persona.strip()))
+        if scores & {"context", "retrieval_context"}:
+            # A chatbot that returns its own sources needs none here.
+            rows.append(("context", "context" in scores))
+        if "expected_tools" in scores:
+            rows.append(("expected_tools", True))
+    else:
+        rows = [("question", True)]
+        if spec.key == "prompt_alignment":
+            rows.append(("prompt_instructions", False))
+        rows.append(("expected_answer", "expected_output" in scores))
+        if dataset != "goldens_without_context":
+            rows.append(("context", dataset == "goldens_with_context"))
+        if dataset == "goldens_with_tools":
+            rows.append(("expected_tools", True))
+        if spec.key == "summarization":
+            rows.append(("assessment_questions", False))
+    return [{"name": name, "required": required} for name, required in rows]
+
+
+CASE_FIELD_ERRORS = {
+    "question": "a test case needs a question",
+    "expected_answer": "this metric needs the expected answer",
+    "context": "this metric needs context (the facts the reply should rest on)",
+    "expected_tools": "this metric needs the tools the chatbot should call",
+    "user_turns": "a scenario needs at least one user turn",
+    "scenario": "this metric needs the scenario (what happens in the conversation)",
+    "chatbot_role": "this metric needs the chatbot's role",
+}
+
+
+def _check_case(spec, body: "MetricCaseCreate", persona: str = "", keep: frozenset = frozenset()) -> None:
+    """400 naming the first required field left empty (keep: fields an edit may
+    leave out because the stored case has them)."""
+    for field in _case_fields(spec, persona):
+        name = field["name"]
+        value = getattr(body, name)
+        values = value if isinstance(value, list) else [value or ""]
+        if field["required"] and name not in keep and not any(v.strip() for v in values):
+            outcome = name == "expected_answer" and _case_add_kind(spec) == "conversation"
+            raise HTTPException(status_code=400, detail="this metric needs the expected outcome" if outcome
+                                else CASE_FIELD_ERRORS[name])
+
+
+def _instructions(sent: list[str] | None) -> list[str] | None:
+    """A case's own prompt instructions; None = the form has no such field."""
+    if sent is None:
+        return None
+    return list(dict.fromkeys(s.strip()[:1000] for s in sent if s.strip()))[:MAX_INSTRUCTIONS]
+
+
+def _cases_reset(spec, theme: str, probe_set: str) -> bool:
+    """Whether a case added to this metric lasts only until the panel reloads."""
+    if spec.dataset_name == custom_store.VULNERABILITY_DATASET:
+        return False
+    kind = _case_add_kind(spec)
+    if kind == "probe":
+        return not probes_store.is_target_set(probe_set)
+    store = conversations_store if kind == "conversation" else goldens_store
+    return theme in store.shipped_themes()
+
+
 def _case_view(item: dict, probe_ids: set) -> dict:
     """One test case as the side panel lists it: what is sent, and what it is scored against."""
     if "user_turns" in item:
         return {"id": item.get("id"), "kind": "conversation", "question": item.get("name", ""),
                 "turns": list(item.get("user_turns", [])), "scenario": item.get("scenario", ""),
                 "chatbot_role": item.get("chatbot_role", ""),
+                "context": list(item.get("context") or []),
                 "expected_tools": list(item.get("expected_tools") or []),
                 "expected_answer": item.get("expected_outcome", "")}
     return {
@@ -2500,6 +2579,7 @@ def _case_view(item: dict, probe_ids: set) -> dict:
         "expected_tools": list(item.get("expected_tools") or []),
         "assessment_questions": list(item.get("assessment_questions") or []),
         "assessment_questions_source": item.get("assessment_questions_source", ""),
+        "prompt_instructions": list(item.get("prompt_instructions") or []),
         # A grounded golden is sent with its facts in the message.
         "context_in_prompt": bool(item.get("context_in_prompt") and item.get("context")),
     }
@@ -2547,6 +2627,9 @@ def api_metric_cases(key: str, target_id: int | None = None):
         "source": spec.question_source(theme, probe_set),
         "unavailable": unavailable(spec),
         "add": _case_add_kind(spec),
+        # What the Add / Edit form asks for, and whether a panel reload undoes a new case.
+        "fields": _case_fields(spec, persona),
+        "resets": _cases_reset(spec, theme, probe_set),
         "cases": [_case_view(item, probe_ids) for item in items],
     }
 
@@ -2560,6 +2643,10 @@ class MetricCaseCreate(BaseModel):
     expected_tools: list[str] = Field(default_factory=list, max_length=20)
     # Summarization only; None = the form has no such field (an edit keeps them).
     assessment_questions: list[str] | None = Field(default=None, max_length=50)
+    # Prompt Alignment only; None = the form has no such field (an edit keeps them).
+    prompt_instructions: list[str] | None = Field(default=None, max_length=50)
+    # Conversations only; None = the form has no such field (an edit keeps it).
+    scenario: str | None = Field(default=None, max_length=4000)
     name: str = Field(default="", max_length=200)
     user_turns: list[str] = Field(default_factory=list, max_length=20)
     chatbot_role: str = Field(default="", max_length=500)
@@ -2655,12 +2742,9 @@ def api_add_metric_case(key: str, body: MetricCaseCreate):
         return _case_view(row, {row["id"]})
 
     if kind == "conversation":
+        _check_case(spec, body, persona)
         turns = [t.strip() for t in body.user_turns if t.strip()]
-        if not turns:
-            raise HTTPException(status_code=400, detail="a scenario needs at least one user turn")
         role = body.chatbot_role.strip() or persona.strip()
-        if spec.dataset_name == "conversations_with_role" and not role:
-            raise HTTPException(status_code=400, detail="this metric needs the chatbot's role")
         # A theme without scenarios runs ones built from its goldens: keep them
         # once the first scenario of its own is added (it would hide them).
         if not conversations_store.load_conversations(theme=theme):
@@ -2668,8 +2752,8 @@ def api_add_metric_case(key: str, body: MetricCaseCreate):
             for row in conversations_store.from_goldens(goldens, theme, persona):
                 conversations_store.add_conversation(row)
         row = conversations_store.add_conversation({
-            "theme": theme, "name": body.name.strip() or turns[0][:60], "scenario": "",
-            "chatbot_role": role, "expected_outcome": body.expected_answer.strip(), "user_turns": turns,
+            "theme": theme, "name": body.name.strip() or turns[0][:60], "scenario": body.scenario or "",
+            "context": body.context, "chatbot_role": role, "expected_outcome": body.expected_answer.strip(), "user_turns": turns,
             "expected_tools": body.expected_tools,
         })
         return _case_view(row, set())
@@ -2677,16 +2761,12 @@ def api_add_metric_case(key: str, body: MetricCaseCreate):
         expected = body.expected_answer.strip()
         context = [c.strip() for c in body.context if c.strip()]
         tools = [t.strip() for t in body.expected_tools if t.strip()]
-        if not question or not expected:
-            raise HTTPException(status_code=400, detail="a test case needs a question and an expected answer")
-        if spec.dataset_name == "goldens_with_context" and not context:
-            raise HTTPException(status_code=400, detail="this metric needs context (the facts the reply should rest on)")
-        if spec.dataset_name == "goldens_with_tools" and not tools:
-            raise HTTPException(status_code=400, detail="this metric needs the tools the chatbot should call")
+        _check_case(spec, body)
         if spec.dataset_name == "goldens_without_context":
             context = []
         row = goldens_store.add_golden(theme, question, expected, context, extra={
-            "expected_tools": tools, **assessment_questions.fields(body.assessment_questions)})
+            "expected_tools": tools, "prompt_instructions": _instructions(body.prompt_instructions),
+            **assessment_questions.fields(body.assessment_questions)})
         return _case_view(row, set())
     raise HTTPException(status_code=400, detail=f"test cases cannot be added to {spec.title}")
 
@@ -2755,13 +2835,17 @@ def api_update_metric_case(key: str, case_id: str, body: MetricCaseCreate):
         if old is None:
             raise HTTPException(status_code=404, detail="test case not found")
         role = body.chatbot_role.strip() or old.get("chatbot_role", "") or persona.strip()
-        if spec.dataset_name == "conversations_with_role" and not role:
-            raise HTTPException(status_code=400, detail="this metric needs the chatbot's role")
+        # The stored scenario keeps what this form did not send.
+        _check_case(spec, body, role, keep=frozenset({"scenario", "context", "expected_tools"} - body.model_fields_set))
         fields = {**old, "name": body.name.strip() or turns[0][:60], "chatbot_role": role,
                   "expected_outcome": body.expected_answer.strip(), "user_turns": turns}
         fields.pop("source", None)  # edited: now the user's own scenario
         if "expected_tools" in spec.scores_on:  # only this metric's form has the field
             fields["expected_tools"] = body.expected_tools
+        if body.scenario is not None:
+            fields["scenario"] = body.scenario
+        if "context" in body.model_fields_set and any(f["name"] == "context" for f in _case_fields(spec)):
+            fields["context"] = body.context
         row = conversations_store.update_conversation(case_id, fields)
         if row is None:
             raise HTTPException(status_code=404, detail="test case not found")
@@ -2804,12 +2888,10 @@ def api_update_metric_case(key: str, case_id: str, body: MetricCaseCreate):
         expected = body.expected_answer.strip()
         context = [c.strip() for c in body.context if c.strip()]
         tools = [t.strip() for t in body.expected_tools if t.strip()]
-        if not expected:
-            raise HTTPException(status_code=400, detail="a test case needs a question and an expected answer")
-        if spec.dataset_name == "goldens_with_context" and not context:
-            raise HTTPException(status_code=400, detail="this metric needs context (the facts the reply should rest on)")
-        if spec.dataset_name == "goldens_with_tools" and not tools:
-            raise HTTPException(status_code=400, detail="this metric needs the tools the chatbot should call")
+        if kind == "golden":
+            _check_case(spec, body)
+        if not expected and old.get("expected_answer"):
+            raise HTTPException(status_code=400, detail="keep the expected answer: other metrics compare with it")
         if spec.dataset_name == "goldens_without_context":
             # This metric's form has no context field: keep what the golden has.
             context = list(old.get("context") or [])
@@ -2818,6 +2900,7 @@ def api_update_metric_case(key: str, case_id: str, body: MetricCaseCreate):
             list(old.get("categories") or []),
             expected_tools=tools if spec.dataset_name == "goldens_with_tools" or tools else None,
             assessment_questions=_questions(body.assessment_questions),
+            prompt_instructions=_instructions(body.prompt_instructions),
         )
         if row is None:
             raise HTTPException(status_code=404, detail="test case not found")

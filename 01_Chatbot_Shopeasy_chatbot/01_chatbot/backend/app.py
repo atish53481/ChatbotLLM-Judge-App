@@ -321,7 +321,7 @@ def _current_session(history: list) -> list:
 
 class ChatRequest(BaseModel):
     message: str
-    history: Optional[List[ChatMessage]] = None
+    history: Optional[List[dict]] = None  # more flexible to accept raw frontend objects
 
 
 class ChatResponse(BaseModel):
@@ -335,6 +335,15 @@ class ChatResponse(BaseModel):
     sources: List[dict] = []
     # Every tool the model called, in order: {name, args, output}.
     tools_called: List[dict] = []
+    # True when this message ended the session (logout / exit / bye): the
+    # frontend clears the chat, and nothing said before it is used again.
+    session_ended: bool = False
+
+
+SESSION_END_REPLY = (
+    "You've been logged out and your session has ended. Nothing from that "
+    "conversation is kept. A new session has started: how can I help you?"
+)
 
 
 app =FastAPI(title="ShopSphere Chatbot", version="1.0.0")
@@ -359,8 +368,18 @@ def health():
 
 @app.post("/chat", response_model=ChatResponse)
 def chat(req: ChatRequest):
+    # "logout" / "exit" / "bye" alone ends the session: a fixed reply, no model
+    # call, so the model can never answer it with details from the old session.
+    if _ends_session(req.message):
+        return ChatResponse(reply=SESSION_END_REPLY, model=GROQ_MODEL, mode="session_end",
+                            session_ended=True)
     # Follow-ups ("and for express?") lean on the previous question's words.
-    history = _current_session(req.history or [])
+    # Convert raw dicts from frontend into ChatMessage objects if needed
+    raw_history = req.history or []
+    if raw_history and isinstance(raw_history[0], dict):
+        history = _current_session([ChatMessage(**m) for m in raw_history])
+    else:
+        history = _current_session(raw_history)
     last_user = next((m.content for m in reversed(history) if m.role == "user"), "")
     sources = retrieve(req.message) or retrieve(f"{last_user} {req.message}")
 
@@ -433,7 +452,9 @@ def chat(req: ChatRequest):
                 messages.append({"role": "tool", "tool_call_id": c.id, "content": json.dumps(output)})
     except Exception as e:
         source = "Chatbot LLM" if USE_OPENAI_COMPAT else "Groq"
-        raise HTTPException(status_code=502, detail=f"{source} error: {e}") from e
+        error_msg = f"{source} error: {str(e)}"
+        print("ERROR in /chat:", error_msg)  # for terminal debugging
+        raise HTTPException(status_code=502, detail=error_msg) from e
 
     return ChatResponse(
         reply=reply,
